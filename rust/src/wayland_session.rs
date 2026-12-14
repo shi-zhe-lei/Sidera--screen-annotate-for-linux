@@ -1,5 +1,6 @@
 // Per-output surfaces and per-seat devices for the layer-shell backend.
 use std::collections::HashMap;
+use std::sync::mpsc::Receiver;
 use wayland_client::protocol::wl_keyboard;
 use crate::desktop::Desktop;
 
@@ -63,8 +64,93 @@ struct WlState {
     seats: Vec<SeatDevices>,
     next_touch: i32,
     desktop: Desktop,
+    /// KWin does not send wl_touch.shape. Read raw evdev contact sizes in the
+    /// background and match them by position; never used as an input source.
+    /// Contacts are stored as normalized (u, v, major) in the raw device's
+    /// reference frame, so output transform/layout can be applied per match.
+    evdev_sizes: Option<Receiver<Vec<crate::touch_evdev::Contact>>>,
+    evdev_contacts: HashMap<i32, (f64, f64, f64)>,
+    evdev_reference: (f64, f64),
+    evdev_sizes_tried: bool,
     gpu_enabled: bool,
     backend_pref: crate::app::RenderBackend,
+}
+
+const EVDEV_MATCH_RADIUS: f64 = 40.0;
+
+#[derive(Clone, Copy)]
+struct OutputTouchMap {
+    width: f64,
+    height: f64,
+    origin_x: f64,
+    origin_y: f64,
+    /// 0, 1, 2, 3 = 0°, 90°, 180°, 270° after the output transform.
+    rotation: u8,
+    /// Logical workspace bounds (x, y, width, height) when the compositor
+    /// maps the touchscreen across the whole desktop instead of one output.
+    workspace: Option<(f64, f64, f64, f64)>,
+}
+
+fn touch_rotation(transform: wl_output::Transform) -> u8 {
+    use wl_output::Transform;
+    match transform {
+        Transform::_90 | Transform::Flipped90 => 1,
+        Transform::_180 | Transform::Flipped180 => 2,
+        Transform::_270 | Transform::Flipped270 => 3,
+        Transform::Normal | Transform::Flipped => 0,
+        _ => 0,
+    }
+}
+
+fn rotate_touch(u: f64, v: f64, rotation: u8) -> (f64, f64) {
+    match rotation {
+        1 => (1.0 - v, u),
+        2 => (1.0 - u, 1.0 - v),
+        3 => (v, 1.0 - u),
+        _ => (u, v),
+    }
+}
+
+/// Match a Wayland contact against raw evdev contacts after applying the same
+/// two mappings libinput/KWin may use: touchscreen assigned to one output
+/// (including output rotation), or mapped across the whole logical workspace.
+fn nearest_wayland_major(
+    active: &HashMap<i32, (f64, f64, f64)>,
+    x: i32,
+    y: i32,
+    map: OutputTouchMap,
+) -> Option<f64> {
+    let (x, y) = (x as f64, y as f64);
+    let mut best: Option<(f64, f64)> = None;
+    let mut consider = |px: f64, py: f64, major: f64| {
+        let dx = px - x;
+        let dy = py - y;
+        let distance = dx * dx + dy * dy;
+        if distance <= EVDEV_MATCH_RADIUS * EVDEV_MATCH_RADIUS
+            && best.is_none_or(|(current, _)| distance < current)
+        {
+            best = Some((distance, major));
+        }
+    };
+    for &(u, v, major_fraction) in active.values() {
+        if !(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v) || major_fraction <= 0.0 {
+            continue;
+        }
+        // Device assigned to this output. Raw X maps to logical height on
+        // 90°/270° outputs, so the size axis must use the same dimension.
+        let (nx, ny) = rotate_touch(u, v, map.rotation);
+        let x_axis = if map.rotation % 2 == 1 { map.height } else { map.width };
+        consider(nx * map.width, ny * map.height, major_fraction * x_axis);
+        // Device mapped to the whole workspace: raw u/v span the bounding box.
+        if let Some((wx, wy, ww, wh)) = map.workspace {
+            consider(
+                wx + u * ww - map.origin_x,
+                wy + v * wh - map.origin_y,
+                major_fraction * ww,
+            );
+        }
+    }
+    best.map(|(_, major)| major)
 }
 impl WlState {
     fn surface_id(&self, surface: &wl_surface::WlSurface) -> Option<String> {
@@ -141,7 +227,86 @@ impl WlState {
             }
         }
     }
+    fn workspace_bounds(&self) -> Option<(f64, f64, f64, f64)> {
+        if self.surfaces.is_empty() {
+            return None;
+        }
+        let (mut x0, mut y0, mut x1, mut y1) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+        for surface in &self.surfaces {
+            let info = self.output_state.info(&surface.output)?;
+            let (x, y) = info.logical_position?;
+            let (w, h) = info.logical_size?;
+            if w <= 0 || h <= 0 {
+                return None;
+            }
+            x0 = x0.min(x as f64);
+            y0 = y0.min(y as f64);
+            x1 = x1.max((x + w) as f64);
+            y1 = y1.max((y + h) as f64);
+        }
+        Some((x0, y0, x1 - x0, y1 - y0))
+    }
+
+    fn output_touch_map(&self, id: &str) -> Option<OutputTouchMap> {
+        let output = self.desktop.outputs.get(id)?;
+        if output.app.screen_w <= 0 || output.app.screen_h <= 0 {
+            return None;
+        }
+        let surface = self.surfaces.iter().find(|surface| surface.id == id)?;
+        let info = self.output_state.info(&surface.output);
+        let (origin_x, origin_y) = info.as_ref().and_then(|info| info.logical_position).unwrap_or((0, 0));
+        let rotation = info.as_ref().map_or(0, |info| touch_rotation(info.transform));
+        Some(OutputTouchMap {
+            width: output.app.screen_w as f64,
+            height: output.app.screen_h as f64,
+            origin_x: origin_x as f64,
+            origin_y: origin_y as f64,
+            rotation,
+            workspace: self.workspace_bounds(),
+        })
+    }
+    fn ensure_evdev_touch_sizes(&mut self) {
+        if self.evdev_sizes_tried {
+            return;
+        }
+        // Mapping raw coordinates requires one reference dimension. Use the
+        // first configured output only to normalize raw values; each match
+        // later applies the target output's own size, rotation and position.
+        let Some((w, h)) = self.desktop.outputs.values().find_map(|output| {
+            let (w, h) = output.rt.backend.screen_size();
+            (w > 1 && h > 1).then_some((w, h))
+        }) else {
+            return;
+        };
+        self.evdev_sizes_tried = true;
+        self.evdev_reference = (w as f64, h as f64);
+        self.evdev_sizes = crate::touch_evdev::spawn(w, h);
+    }
+
+    fn poll_evdev_touch_sizes(&mut self) {
+        self.ensure_evdev_touch_sizes();
+        let Some(receiver) = self.evdev_sizes.as_ref() else { return };
+        let (rw, rh) = self.evdev_reference;
+        while let Ok(frame) = receiver.try_recv() {
+            for contact in frame {
+                match contact.phase {
+                    crate::touch_evdev::Phase::Begin | crate::touch_evdev::Phase::Update => {
+                        self.evdev_contacts.insert(contact.id, (
+                            f64::from(contact.x) / rw,
+                            f64::from(contact.y) / rh,
+                            contact.major / rw,
+                        ));
+                    }
+                    crate::touch_evdev::Phase::End => {
+                        self.evdev_contacts.remove(&contact.id);
+                    }
+                }
+            }
+        }
+    }
+
     fn touch_frame(&mut self, index: usize) {
+        self.poll_evdev_touch_sizes();
         let actions = std::mem::take(&mut self.seats[index].actions);
         // Look ahead within the protocol frame before drawing the first contact.
         // Both contacts of a palm can arrive in the same frame, in either order.
@@ -162,7 +327,11 @@ impl WlState {
         for (id,count) in counts { if let Some(output) = self.desktop.outputs.get_mut(&id) { output.app.touch_frame_contacts = count; } }
         for action in actions {
             let c = action.contact;
-            let diameter = self.seats[index].shapes.get(&c.id).copied().unwrap_or(0.0);
+            let diameter = self.seats[index].shapes.get(&c.id).copied()
+                .or_else(|| self.output_touch_map(&c.output).and_then(|map| {
+                    nearest_wayland_major(&self.evdev_contacts, c.x, c.y, map)
+                }))
+                .unwrap_or(0.0);
             self.desktop.touch(&c.output,c.id,c.x,c.y,action.kind,diameter);
         }
         for output in self.desktop.outputs.values_mut() { output.app.touch_frame_contacts = 0; }
@@ -220,6 +389,7 @@ impl LayerShellHandler for WlState {
             configure.new_size.0, configure.new_size.1, scale, w, h, fallback.0, fallback.1);
         platform.on_configure(w,h);
         self.desktop.configure(&id,w,h,scale);
+        self.ensure_evdev_touch_sizes();
     }
 }
 // Native Wayland text input follows the embedded US keymap (src/keymap.xkb).
@@ -453,12 +623,14 @@ pub fn run(prepared:PreparedWayland,fonts:Fonts,icon:Option<Pixmap>,icon_big:Opt
         shm,conn:conn.clone(),compositor,layer_shell,vk_manager,vp_manager,fs_manager,viewporter,
         vk:Rc::new(RefCell::new(None)),uinput:Rc::new(RefCell::new(crate::uinput::KeyInjector::new())),
         surfaces:Vec::new(),seats:Vec::new(),next_touch:0,desktop:Desktop::new(fonts,icon,icon_big,single),
+        evdev_sizes:None,evdev_contacts:HashMap::new(),evdev_reference:(1.0,1.0),evdev_sizes_tried:false,
         gpu_enabled:crate::gpu::requested(),backend_pref:crate::gpu::preferred_backend()};
     let mut event_loop: EventLoop<WlState> = EventLoop::try_new()?;
     let handle = event_loop.handle();
     WaylandSource::new(conn.clone(),event_queue).insert(handle.clone())?;
     handle.insert_source(Timer::from_duration(Duration::from_millis(16)),|_,_,state:&mut WlState| {
         let frame_started = std::time::Instant::now();
+        state.poll_evdev_touch_sizes();
         state.desktop.tick();
         let _ = state.conn.flush();
         let fast = state.desktop.needs_fast_frames() || state.desktop.settings_animating();

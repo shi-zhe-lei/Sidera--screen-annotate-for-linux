@@ -307,6 +307,8 @@ pub struct App {
     // 手势引擎
     pub t_prev_pos: HashMap<i32, (i32, i32)>,
     pub t_prev_role: HashMap<i32, i32>,
+    /// Contacts whose compositor did not report a usable diameter.
+    pub t_unknown_shape: std::collections::HashSet<i32>,
     pub t_prev_preview: Vec<(i32, i32)>,
     pub t_palm_latched: bool,
     pub t_moved: bool,
@@ -462,6 +464,7 @@ impl App {
             large_erase_scale10: DEFAULT_LARGE_ERASE_SCALE10,
             t_prev_pos: HashMap::new(),
             t_prev_role: HashMap::new(),
+            t_unknown_shape: std::collections::HashSet::new(),
             t_prev_preview: Vec::new(),
             t_palm_latched: false,
             t_moved: false,
@@ -813,6 +816,7 @@ impl App {
     pub fn reset_palm_gesture(&mut self) {
         self.t_prev_pos.clear();
         self.t_prev_role.clear();
+        self.t_unknown_shape.clear();
         self.t_prev_preview.clear();
         self.t_palm_latched = false;
         self.t_moved = false;

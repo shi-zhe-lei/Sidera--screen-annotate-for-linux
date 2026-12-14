@@ -168,7 +168,7 @@ pub fn spawn(logical_w: i32, logical_h: i32) -> Option<Receiver<Vec<Contact>>> {
     }
 
     let mut any = false;
-    for (path, dev, direct, is_touchscreen, map, is_mt) in cands {
+    for (device_index, (path, dev, direct, is_touchscreen, map, is_mt)) in cands.into_iter().enumerate() {
         if !is_touchscreen {
             log::info!("[EVDEV] 跳过指点设备(触摸板) {}", path.display());
             continue;
@@ -200,7 +200,10 @@ pub fn spawn(logical_w: i32, logical_h: i32) -> Option<Receiver<Vec<Contact>>> {
             map.mmax
         );
         let tx2 = tx.clone();
-        std::thread::spawn(move || read_loop(dev, map, tx2));
+        // Raw tracking IDs are only unique per device. Keep contacts from two
+        // touchscreens in one receiver without colliding.
+        let id_base = (device_index as i32).wrapping_mul(0x0100_0000);
+        std::thread::spawn(move || read_loop(dev, map, tx2, id_base));
         any = true;
     }
 
@@ -226,13 +229,13 @@ pub fn has_relative_pointer() -> bool {
     false
 }
 
-fn read_loop(mut dev: Device, map: Map, tx: Sender<Vec<Contact>>) {
+fn read_loop(mut dev: Device, map: Map, tx: Sender<Vec<Contact>>, id_base: i32) {
     let mut slots: Vec<Slot> = vec![Slot::default(); 64];
     let mut cur: usize = 0;
     // 协议 A 用
     let mut frame: Vec<Pending> = Vec::new();
     let mut prev: Vec<(i32, i32, i32, i32)> = Vec::new(); // (id, x, y, raw major)
-    let mut next_id: i32 = 1;
+    let mut next_id: i32 = id_base.wrapping_add(1);
 
     loop {
         let events = match dev.fetch_events() {
@@ -293,7 +296,7 @@ fn read_loop(mut dev: Device, map: Map, tx: Sender<Vec<Contact>>) {
                             s.active = false;
                         } else {
                             s.active = true;
-                            s.id = v;
+                            s.id = id_base.wrapping_add(v);
                             s.reported = false;
                         }
                     } else if code == map.xcode.0 {
@@ -309,7 +312,7 @@ fn read_loop(mut dev: Device, map: Map, tx: Sender<Vec<Contact>>) {
                     if !map.is_mt && ev.code() == KeyCode::BTN_TOUCH.0 {
                         if ev.value() == 1 {
                             slots[0].active = true;
-                            slots[0].id = 0;
+                            slots[0].id = id_base;
                             slots[0].reported = false;
                         } else {
                             if slots[0].active && slots[0].reported {
@@ -422,7 +425,10 @@ fn process_frame_a(
             id
         } else {
             let id = *next_id;
-            *next_id = next_id.wrapping_add(1).max(1);
+            *next_id = next_id.wrapping_add(1);
+            if *next_id == 0 {
+                *next_id = 1;
+            }
             out.push(Contact {
                 id,
                 x,

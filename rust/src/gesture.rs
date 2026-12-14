@@ -6,6 +6,32 @@ use crate::app::{now_ms, App, PALM_ERASE_WIDTH};
 use crate::paint::{stroke_segment, stroke_tapered};
 use crate::ui::R;
 
+/// Some compositors (notably KWin) never send wl_touch.shape. A palm then
+/// arrives as two or more closely spaced contacts with no diameter at all.
+/// Treat such a tight cluster as a palm, while contacts farther apart remain
+/// independent pen contacts for multi-touch drawing.
+const PALM_CLUSTER_RADIUS: f64 = 96.0;
+
+fn unknown_shape_palm_cluster(
+    now: &std::collections::HashMap<i32, (i32, i32)>,
+    unknown: &std::collections::HashSet<i32>,
+) -> bool {
+    let points: Vec<(i32, i32)> = unknown.iter().filter_map(|id| now.get(id).copied()).collect();
+    if points.len() < 2 {
+        return false;
+    }
+    for (i, &(ax, ay)) in points.iter().enumerate() {
+        for &(bx, by) in &points[i + 1..] {
+            let dx = f64::from(ax - bx);
+            let dy = f64::from(ay - by);
+            if dx * dx + dy * dy <= PALM_CLUSTER_RADIUS * PALM_CLUSTER_RADIUS {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum TouchKind {
     Begin,
@@ -57,9 +83,15 @@ pub fn touch_event(
     match kind {
         TouchKind::Begin | TouchKind::Update => {
             now.insert(id, (x, y));
+            if diameter > 0.0 {
+                app.t_unknown_shape.remove(&id);
+            } else {
+                app.t_unknown_shape.insert(id);
+            }
         }
         TouchKind::End => {
             now.remove(&id);
+            app.t_unknown_shape.remove(&id);
         }
     }
     let mut dirty: Option<R> = None;
@@ -77,8 +109,10 @@ pub fn touch_event(
         app.last_pen_w = app.timed_pen_width();
     }
 
-    let any_large = diameter >= app.large_touch_threshold;
+    let any_large = diameter >= app.large_touch_threshold
+        || unknown_shape_palm_cluster(&now, &app.t_unknown_shape);
     // 大接触面积（手背/手掌）临时作为橡皮；所有小触点都可以同时绘画。
+    // 没有触点尺寸时（KWin Wayland），用紧邻的多触点簇兜底识别手掌。
     if any_large {
         app.t_palm_latched = true;
     }
@@ -260,5 +294,38 @@ mod tests {
         touch_event(&mut app, 1, 50, 50, TouchKind::Begin, 80.0);
         assert!(app.t_palm_latched);
         assert_eq!(app.palm_erase_preview, vec![(50, 50)]);
+    }
+
+    #[test]
+    fn tight_unknown_contacts_latch_palm_without_shape_support() {
+        let mut app = app();
+        touch_event(&mut app, 1, 50, 50, TouchKind::Begin, 0.0);
+        assert!(!app.t_palm_latched);
+        touch_event(&mut app, 2, 90, 60, TouchKind::Begin, 0.0);
+        assert!(app.t_palm_latched, "KWin reports no shape; a close contact cluster is a palm");
+        assert_eq!(app.t_prev_role.get(&1), Some(&2));
+        assert_eq!(app.t_prev_role.get(&2), Some(&2));
+    }
+
+    #[test]
+    fn separated_unknown_contacts_keep_multi_touch_drawing() {
+        let mut app = app();
+        touch_event(&mut app, 1, 40, 40, TouchKind::Begin, 0.0);
+        touch_event(&mut app, 2, 160, 160, TouchKind::Begin, 0.0);
+        assert!(!app.t_palm_latched);
+        touch_event(&mut app, 1, 50, 50, TouchKind::Update, 0.0);
+        touch_event(&mut app, 2, 170, 170, TouchKind::Update, 0.0);
+        assert_eq!(app.t_prev_role.get(&1), Some(&1));
+        assert_eq!(app.t_prev_role.get(&2), Some(&1));
+    }
+
+    #[test]
+    fn close_contacts_with_reported_small_shape_do_not_trigger_palm() {
+        let mut app = app();
+        touch_event(&mut app, 1, 50, 50, TouchKind::Begin, 10.0);
+        touch_event(&mut app, 2, 80, 55, TouchKind::Begin, 10.0);
+        assert!(!app.t_palm_latched);
+        assert_eq!(app.t_prev_role.get(&1), Some(&1));
+        assert_eq!(app.t_prev_role.get(&2), Some(&1));
     }
 }

@@ -88,6 +88,55 @@ fn busy_storage_is_untouched_and_release_catches_up() {
     assert_eq!(pixels(&mut frames, 0), pixels(&mut frames, 1));
 }
 
+fn output_map(width: f64, height: f64, rotation: u8) -> OutputTouchMap {
+    OutputTouchMap {
+        width, height, origin_x: 0.0, origin_y: 0.0, rotation, workspace: None,
+    }
+}
+
+#[test]
+fn evdev_size_matches_wl_touch_on_plain_and_rotated_outputs() {
+    let mut active = HashMap::new();
+    active.insert(0, (0.25, 0.5, 0.05));
+    // 1920 wide, major fraction 5% -> 96 logical pixels.
+    assert_eq!(nearest_wayland_major(&active, 480, 540, output_map(1920.0, 1080.0, 0)), Some(96.0));
+    assert_eq!(nearest_wayland_major(&active, 480, 540, output_map(1920.0, 1080.0, 2)), None);
+    // Rotated 90°: raw (u,v) -> ((1-v)*w, u*h), size follows the raw X axis (height).
+    assert_eq!(nearest_wayland_major(&active, 540, 480, output_map(1080.0, 1920.0, 1)), Some(96.0));
+    assert_eq!(nearest_wayland_major(&active, 900, 700, output_map(1080.0, 1920.0, 1)), None);
+}
+
+#[test]
+fn evdev_size_rejects_unrelated_contacts_outside_the_match_guard() {
+    let mut active = HashMap::new();
+    active.insert(7, (0.25, 0.5, 0.05));
+    active.insert(8, (0.6, 0.6, 0.0));
+    assert_eq!(nearest_wayland_major(&active, 600, 540, output_map(1920.0, 1080.0, 0)), None);
+    assert_eq!(nearest_wayland_major(&HashMap::new(), 480, 540, output_map(1920.0, 1080.0, 0)), None);
+}
+
+#[test]
+fn evdev_size_aligns_workspace_mapping_across_outputs() {
+    let mut active = HashMap::new();
+    active.insert(0, (0.75, 0.5, 0.05));
+    let map = OutputTouchMap {
+        width: 1920.0, height: 1080.0, origin_x: 1920.0, origin_y: 0.0, rotation: 0,
+        workspace: Some((0.0, 0.0, 3840.0, 1080.0)),
+    };
+    // Raw 75% across the 3840px workspace lands at x=960 on the right output.
+    assert_eq!(nearest_wayland_major(&active, 960, 540, map), Some(192.0));
+    assert_eq!(nearest_wayland_major(&active, 2880, 540, map), None);
+}
+
+#[test]
+fn output_transform_controls_touch_rotation() {
+    use wayland_client::protocol::wl_output::Transform;
+    assert_eq!(touch_rotation(Transform::Normal), 0);
+    assert_eq!(touch_rotation(Transform::_90), 1);
+    assert_eq!(touch_rotation(Transform::Flipped180), 2);
+    assert_eq!(touch_rotation(Transform::Flipped270), 3);
+}
+
 #[test]
 #[ignore = "requires an isolated layer-shell Wayland compositor"]
 fn resize_keeps_busy_pools_alive_until_their_release() {
