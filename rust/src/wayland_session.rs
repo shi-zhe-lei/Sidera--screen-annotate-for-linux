@@ -308,6 +308,7 @@ impl WlState {
     fn touch_frame(&mut self, index: usize) {
         self.poll_evdev_touch_sizes();
         let actions = std::mem::take(&mut self.seats[index].actions);
+        let had_actions = !actions.is_empty();
         // Look ahead within the protocol frame before drawing the first contact.
         // Both contacts of a palm can arrive in the same frame, in either order.
         let mut contacts: HashMap<String, std::collections::HashSet<i32>> = self.desktop.outputs.iter().map(|(id,o)|
@@ -335,8 +336,17 @@ impl WlState {
             self.desktop.touch(&c.output,c.id,c.x,c.y,action.kind,diameter);
         }
         for output in self.desktop.outputs.values_mut() { output.app.touch_frame_contacts = 0; }
-        let seat = &mut self.seats[index];
-        seat.shapes.retain(|id,_|seat.contacts.values().any(|c|c.id == *id));
+        {
+            let seat = &mut self.seats[index];
+            seat.shapes.retain(|id,_|seat.contacts.values().any(|c|c.id == *id));
+        }
+        if had_actions {
+            // Touch frames arrive independently of the Desktop timer. Present
+            // their dirty regions now, otherwise dots and strokes wait for the
+            // 16 ms tick (and pile up on slow 4K software paths).
+            self.desktop.flush_frames();
+            let _ = self.conn.flush();
+        }
     }
 }
 
@@ -558,26 +568,30 @@ impl PointerHandler for WlState {
                 PointerEventKind::Release {button,..} => if matches!(button,0x110|0x111) { self.desktop.release(&id,x,y,if button == 0x110 {1} else {3}); },
             }
         }
+        // Present pointer drawing in the same dispatch turn instead of waiting
+        // for the 16 ms housekeeping timer.
+        self.desktop.flush_frames();
+        let _ = conn.flush();
     }
 }
 impl wayland_client::Dispatch<wl_touch::WlTouch,()> for WlState {
     fn event(state:&mut Self,touch:&wl_touch::WlTouch,event:wl_touch::Event,_:&(),_:&Connection,qh:&QueueHandle<Self>) {
         let Some(index) = state.seats.iter().position(|s|s.touch.as_ref() == Some(touch)) else { return };
-        state.select_seat(index,qh);
+        let _ = qh;
         if state.seats[index].actions.len() >= 512 { state.cancel_seat(index); return; }
         match event {
             wl_touch::Event::Down {surface,id,x,y,..} => {
                 let Some(output) = state.surface_id(&surface) else { return };
                 if state.seats[index].contacts.len() >= 32 { state.cancel_seat(index); return; }
                 state.next_touch = state.next_touch.wrapping_add(1);
-                let contact = Contact {id:state.next_touch,output,x:x as i32,y:y as i32};
+                let contact = Contact {id:state.next_touch,output,x:x.round() as i32,y:y.round() as i32};
                 state.seats[index].contacts.insert(id,contact.clone());
                 state.seats[index].actions.push(TouchAction {contact,kind:TouchKind::Begin});
             }
             wl_touch::Event::Motion {id,x,y,..} => {
                 let seat = &mut state.seats[index];
                 if let Some(c) = seat.contacts.get_mut(&id) {
-                    c.x=x as i32; c.y=y as i32;
+                    c.x=x.round() as i32; c.y=y.round() as i32;
                     seat.actions.push(TouchAction {contact:c.clone(),kind:TouchKind::Update});
                 }
             }

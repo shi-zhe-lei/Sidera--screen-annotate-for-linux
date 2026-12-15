@@ -2727,8 +2727,8 @@ pub fn handle_touch(
             } else {
                 ip.touch_over_ui.insert(id, false);
                 close_all_popups(rt, app);
-                if let Some(_r) = gesture::touch_event(app, id, x, y, TouchKind::Begin, diameter) {
-                    rt.redraw_full(app);
+                if let Some(r) = gesture::touch_event(app, id, x, y, TouchKind::Begin, diameter) {
+                    rt.redraw(app, r);
                 }
             }
         }

@@ -309,6 +309,9 @@ pub struct App {
     pub t_prev_role: HashMap<i32, i32>,
     /// Contacts whose compositor did not report a usable diameter.
     pub t_unknown_shape: std::collections::HashSet<i32>,
+    /// Per-contact stroke start time / last width for independent multi-touch pens.
+    pub t_start_ms: HashMap<i32, i64>,
+    pub t_pen_w: HashMap<i32, i32>,
     pub t_prev_preview: Vec<(i32, i32)>,
     pub t_palm_latched: bool,
     pub t_moved: bool,
@@ -465,6 +468,8 @@ impl App {
             t_prev_pos: HashMap::new(),
             t_prev_role: HashMap::new(),
             t_unknown_shape: std::collections::HashSet::new(),
+            t_start_ms: HashMap::new(),
+            t_pen_w: HashMap::new(),
             t_prev_preview: Vec::new(),
             t_palm_latched: false,
             t_moved: false,
@@ -817,6 +822,8 @@ impl App {
         self.t_prev_pos.clear();
         self.t_prev_role.clear();
         self.t_unknown_shape.clear();
+        self.t_start_ms.clear();
+        self.t_pen_w.clear();
         self.t_prev_preview.clear();
         self.t_palm_latched = false;
         self.t_moved = false;
@@ -1472,6 +1479,7 @@ mod canvas_tests {
             (1920, 1080, 1.25, (2400, 1350)),
             (1280, 720, 2.0, (2560, 1440)),
             (1919, 1079, 1.25, (2399, 1349)),
+            (1920, 1080, 2.0, (3840, 2160)),
         ] {
             for scale_first in [false, true] {
                 let mut app = App::new(Pixmap::new(1, 1).unwrap(), 1920, 1080);
@@ -1486,6 +1494,17 @@ mod canvas_tests {
                 assert_eq!((app.canvas.width(), app.canvas.height()), expected);
             }
         }
+    }
+
+    #[test]
+    fn physical_canvas_at_4k_accepts_ink_in_the_bottom_right_corner() {
+        let mut app = App::new(Pixmap::new(3840, 2160).unwrap(), 1920, 1080);
+        app.set_scale(2.0);
+        assert_eq!((app.canvas.width(), app.canvas.height()), (3840, 2160));
+        app.begin_undo();
+        crate::paint::stroke_tapered(&mut app, (1890, 1060), (1910, 1060), 6, 6);
+        assert!(app.canvas.pixel(3800, 2120).unwrap().alpha() > 0);
+        assert!(app.canvas.pixel(1900, 1060).unwrap().alpha() == 0);
     }
 
     #[test]

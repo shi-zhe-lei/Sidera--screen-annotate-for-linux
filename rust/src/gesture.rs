@@ -2,7 +2,7 @@
 // Sidera - 手掌/大触点橡皮手势引擎（移植自 C++ widget.h 的 FSM）
 // 单点=画笔；多点/大触点=橡皮，锁存到全部抬手
 // ============================================================
-use crate::app::{now_ms, App, PALM_ERASE_WIDTH};
+use crate::app::{now_ms, App, PALM_ERASE_WIDTH, STROKE_MIN_SCALE, STROKE_RAMP_MS};
 use crate::paint::{stroke_segment, stroke_tapered};
 use crate::ui::R;
 
@@ -30,6 +30,17 @@ fn unknown_shape_palm_cluster(
         }
     }
     false
+}
+
+fn contact_pen_width(app: &App, id: i32, start_ms: i64) -> i32 {
+    let base = app.pen_width();
+    let start = app.t_start_ms.get(&id).copied().unwrap_or(start_ms);
+    if start <= 0 {
+        return base;
+    }
+    let minw = ((base as f64 * STROKE_MIN_SCALE).round() as i32).max(1);
+    let t = ((now_ms() - start) as f64 / STROKE_RAMP_MS as f64).clamp(0.0, 1.0);
+    minw + ((base - minw) as f64 * t).round() as i32
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -92,6 +103,8 @@ pub fn touch_event(
         TouchKind::End => {
             now.remove(&id);
             app.t_unknown_shape.remove(&id);
+            app.t_start_ms.remove(&id);
+            app.t_pen_w.remove(&id);
         }
     }
     let mut dirty: Option<R> = None;
@@ -163,9 +176,11 @@ pub fn touch_event(
         let old_role = app.t_prev_role.get(&i).copied().unwrap_or(-1);
         let old_pos = app.t_prev_pos.get(&i).copied().unwrap_or(cur);
         if !have_old {
-            // 新触点：先落一个点，后续移动再形成独立笔迹。
+            // 新触点：先落一个点，后续移动再形成独立笔迹。每个触点保留
+            // 自己的起笔时间和上一段宽度，多指同时书写时形状不会互相污染。
+            app.t_start_ms.entry(i).or_insert_with(now_ms);
             let w = if cur_role == 1 {
-                app.timed_pen_width()
+                contact_pen_width(app, i, app.stroke_start_ms)
             } else if mode == 2 {
                 app.eraser_width()
             } else {
@@ -173,6 +188,7 @@ pub fn touch_event(
             };
             if cur_role == 1 {
                 stroke_tapered(app, cur, cur, w, w);
+                app.t_pen_w.insert(i, w);
             } else {
                 stroke_segment(app, cur, cur, true, w);
             }
@@ -184,14 +200,16 @@ pub fn touch_event(
             continue;
         }
         let w = if cur_role == 1 {
-            app.timed_pen_width()
+            contact_pen_width(app, i, app.stroke_start_ms)
         } else if mode == 2 {
             app.eraser_width()
         } else {
             app.palm_erase_w
         };
         if cur_role == 1 {
-            stroke_tapered(app, old_pos, cur, app.last_pen_w, w);
+            let old_w = app.t_pen_w.get(&i).copied().unwrap_or(w);
+            stroke_tapered(app, old_pos, cur, old_w, w);
+            app.t_pen_w.insert(i, w);
         } else {
             stroke_segment(app, old_pos, cur, true, w);
         }
@@ -247,13 +265,10 @@ pub fn touch_event(
                 stroke_segment(app, bp, bp, true, w);
             }
         }
+        // The preview cleanup above already marks the only pixels that can
+        // disappear here. Do not invalidate the whole screen on every finger
+        // lift: at 4K that turned each dot into several full-screen renders.
         app.reset_palm_gesture();
-        dirty = Some(R {
-            x: 0,
-            y: 0,
-            w: app.screen_w,
-            h: app.screen_h,
-        });
     }
 
     dirty
@@ -317,6 +332,14 @@ mod tests {
         touch_event(&mut app, 2, 170, 170, TouchKind::Update, 0.0);
         assert_eq!(app.t_prev_role.get(&1), Some(&1));
         assert_eq!(app.t_prev_role.get(&2), Some(&1));
+    }
+
+    #[test]
+    fn lifting_a_pen_does_not_request_a_full_screen_redraw() {
+        let mut app = app();
+        touch_event(&mut app, 1, 50, 50, TouchKind::Begin, 10.0);
+        let dirty = touch_event(&mut app, 1, 50, 50, TouchKind::End, 0.0);
+        assert!(dirty.is_none_or(|r| r.w < app.screen_w || r.h < app.screen_h));
     }
 
     #[test]

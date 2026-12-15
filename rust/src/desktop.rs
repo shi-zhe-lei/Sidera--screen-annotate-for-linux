@@ -433,7 +433,18 @@ impl Desktop {
                 || output.ip.wb_handle.is_some()
                 || output.ip.pending_ui.is_some()
                 || output.ip.wb_lasso
+                || !output.ip.touch_ids.is_empty()
+                || !output.app.t_prev_pos.is_empty()
         })
+    }
+
+    /// Flush pending dirty regions immediately. Wayland touch frames call this
+    /// so pen/touch feedback does not wait for the next timer tick.
+    pub fn flush_frames(&mut self) {
+        for output in self.outputs.values_mut() {
+            output.rt.flush_dirty(&output.app);
+            output.rt.backend.flush();
+        }
     }
 
     pub fn tick(&mut self) {
@@ -453,10 +464,7 @@ impl Desktop {
         }
         if let Some(output) = self.outputs.values().next() { self.controls = Controls::read(&output.app); }
         self.resolve_drawing_tools_auto_update();
-        for output in self.outputs.values_mut() {
-            output.rt.flush_dirty(&output.app);
-            output.rt.backend.flush();
-        }
+        self.flush_frames();
         while let Some(action) = crate::tray::poll() {
             match action {
                 crate::tray::TrayAction::Settings => {
