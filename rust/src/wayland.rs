@@ -75,6 +75,21 @@ use vp::zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1;
 wayland_client::delegate_noop!(WlState: ignore ZwlrVirtualPointerManagerV1);
 wayland_client::delegate_noop!(WlState: ignore ZwlrVirtualPointerV1);
 
+// KWin's window list lets the overlay know whether the active window is a
+// WPS presentation, matching X11/GNOME foreground detection without X11.
+mod pwm {
+    use wayland_client;
+    use wayland_client::protocol::*;
+    pub mod __interfaces {
+        use wayland_client::protocol::__interfaces::*;
+        wayland_scanner::generate_interfaces!("../protocols/plasma-window-management.xml");
+    }
+    use self::__interfaces::*;
+    wayland_scanner::generate_client_code!("../protocols/plasma-window-management.xml");
+}
+use pwm::org_kde_plasma_window_management::OrgKdePlasmaWindowManagement;
+use pwm::org_kde_plasma_window::OrgKdePlasmaWindow;
+
 /// 内嵌的 xkb keymap（构建期用 xkbcli 生成，避免运行时依赖 libxkbcommon）
 const KEYMAP_XKB: &str = include_str!("keymap.xkb");
 
@@ -299,7 +314,10 @@ pub struct WlPlat {
     gpu_wanted: bool,
     backend_pref: crate::app::RenderBackend,
     gpu_tried: Cell<bool>,
+    gpu_last_present: Cell<Option<std::time::Instant>>,
     board: RefCell<Option<crate::gpu::BoardUniforms>>,
+    wps_foreground: Rc<Cell<Option<bool>>>,
+    wps_fullscreen: Rc<Cell<bool>>,
 }
 
 impl WlPlat {
@@ -450,12 +468,26 @@ impl Backend for WlPlat {
     }
     fn flush(&self) {
         if self.gpu_wanted && self.gpu.borrow().is_some() {
-            let mut presenter = self.gpu.borrow_mut().take().unwrap();
-            presenter.set_board(self.board.borrow().clone());
-            if presenter.flush() {
-                *self.gpu.borrow_mut() = Some(presenter);
-            } else {
-                log::warn!("[GPU] Wayland surface 不可用，回退到 tiny-skia");
+            let now = std::time::Instant::now();
+            // The wgpu GL path on Wayland may enqueue swapchain frames faster
+            // than the compositor consumes them (the input loop can run well
+            // above 60 Hz). Cap presents to one per refresh; pending dirty
+            // regions stay in the presenter and are shown on the next tick.
+            let due = self.gpu_last_present.get().is_none_or(|last| {
+                now.duration_since(last) >= std::time::Duration::from_millis(17)
+            });
+            if due {
+                let mut presenter = self.gpu.borrow_mut().take().unwrap();
+                presenter.set_board(self.board.borrow().clone());
+                if presenter.flush() {
+                    *self.gpu.borrow_mut() = Some(presenter);
+                    self.gpu_last_present.set(Some(now));
+                } else {
+                    log::warn!("[GPU] Wayland surface 不可用，回退到 tiny-skia");
+                    let (w, h) = self.dims.get();
+                    self.dirty.set(Some((0, 0, w, h)));
+                    self.frames.borrow_mut().mark(0, 0, w, h);
+                }
             }
             if self.input_dirty.replace(false) {
                 self.layer.commit();
@@ -577,7 +609,10 @@ impl Backend for WlPlat {
         None
     }
     fn is_presentation_fullscreen(&self) -> bool {
-        false
+        self.wps_fullscreen.get()
+    }
+    fn presentation_foreground(&self) -> Option<bool> {
+        self.wps_foreground.get()
     }
     fn has_compositor(&self) -> bool {
         true

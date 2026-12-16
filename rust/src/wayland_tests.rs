@@ -129,6 +129,20 @@ fn evdev_size_aligns_workspace_mapping_across_outputs() {
 }
 
 #[test]
+fn plasma_active_window_only_marks_wps_presentations_as_foreground() {
+    let active = 0x1;
+    let wps = "演示文稿1 - WPS 演示";
+    assert!(plasma_window_is_active_wps(active, "wps-office-wpp", "", "", wps));
+    assert!(plasma_window_is_active_wps(active, "wpsoffice", "", "", wps));
+    assert!(plasma_window_is_active_wps(active, "", "wpp", "Wpp", wps));
+    assert!(!plasma_window_is_active_wps(0, "wps-office-wpp", "", "", wps),
+        "a background WPS slideshow must not change the toolbar");
+    assert!(!plasma_window_is_active_wps(active, "wpsoffice", "", "", "文档1 - WPS 文字"),
+        "an active Writer window is not a presentation");
+    assert!(!plasma_window_is_active_wps(active, "libreoffice-impress", "", "", "Slides"));
+}
+
+#[test]
 fn output_transform_controls_touch_rotation() {
     use wayland_client::protocol::wl_output::Transform;
     assert_eq!(touch_rotation(Transform::Normal), 0);

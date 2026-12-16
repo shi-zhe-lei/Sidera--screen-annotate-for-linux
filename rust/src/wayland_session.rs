@@ -46,6 +46,27 @@ impl Drop for SeatDevices {
         for (_, pointer) in self.virtual_pointers.drain() { pointer.destroy(); }
     }
 }
+struct PlasmaWindow {
+    _proxy: OrgKdePlasmaWindow,
+    title: String,
+    app_id: String,
+    resource_name: String,
+    resource_class: String,
+    state: u32,
+}
+
+fn plasma_window_is_active_wps(state: u32, app_id: &str, resource_name: &str,
+                               resource_class: &str, title: &str) -> bool {
+    if state & 0x1 == 0 {
+        return false;
+    }
+    if resource_name.is_empty() && resource_class.is_empty() {
+        crate::wps::presentation_window(app_id, title)
+    } else {
+        crate::wps::presentation_window(&format!("{resource_name}\0{resource_class}"), title)
+    }
+}
+
 struct WlState {
     registry_state: RegistryState,
     seat_state: SeatState,
@@ -72,6 +93,10 @@ struct WlState {
     evdev_contacts: HashMap<i32, (f64, f64, f64)>,
     evdev_reference: (f64, f64),
     evdev_sizes_tried: bool,
+    plasma_manager: Option<OrgKdePlasmaWindowManagement>,
+    plasma_windows: HashMap<u32, PlasmaWindow>,
+    wps_foreground: Rc<Cell<Option<bool>>>,
+    wps_fullscreen: Rc<Cell<bool>>,
     gpu_enabled: bool,
     backend_pref: crate::app::RenderBackend,
 }
@@ -181,7 +206,9 @@ impl WlState {
             frames:RefCell::new(ShmFrames::new(&self.shm)),logical:Cell::new((0,0)),dims:Cell::new((0,0)),scale:Cell::new(scale),
             viewport:RefCell::new(viewport),uinput:self.uinput.clone(),back:RefCell::new(Pixmap::new(1,1).unwrap()),
             vk:self.vk.clone(),pointer:RefCell::new(None),dirty:Cell::new(None),input_dirty:Cell::new(false),
-            gpu_wanted:self.gpu_enabled,backend_pref:self.backend_pref,gpu:RefCell::new(None),gpu_tried:Cell::new(false),board:RefCell::new(None) };
+            gpu_wanted:self.gpu_enabled,backend_pref:self.backend_pref,gpu:RefCell::new(None),gpu_tried:Cell::new(false),
+            gpu_last_present:Cell::new(None),board:RefCell::new(None),
+            wps_foreground:self.wps_foreground.clone(),wps_fullscreen:self.wps_fullscreen.clone() };
         self.desktop.add(id.clone(),Box::new(platform));
         self.surfaces.push(OutputSurface {id,output,surface,fractional});
         // No input or pixels before the compositor acknowledges the layer size.
@@ -227,6 +254,32 @@ impl WlState {
             }
         }
     }
+    fn refresh_wps_state(&self) {
+        if self.plasma_manager.is_none() {
+            self.wps_foreground.set(None);
+            self.wps_fullscreen.set(false);
+            return;
+        }
+        // org_kde_plasma_window_management.state: active = 0x1, fullscreen = 0x8.
+        let active = self.plasma_windows.values().find(|window| window.state & 0x1 != 0);
+        let (foreground, fullscreen) = match active {
+            Some(window) => {
+                let wps = plasma_window_is_active_wps(
+                    window.state, &window.app_id, &window.resource_name,
+                    &window.resource_class, &window.title,
+                );
+                (wps, wps && window.state & 0x8 != 0)
+            }
+            None => (false, false),
+        };
+        let previous = self.wps_foreground.get();
+        if previous != Some(foreground) {
+            log::info!("[WPS] Plasma 前台状态: {:?} -> {}", previous, foreground);
+        }
+        self.wps_foreground.set(Some(foreground));
+        self.wps_fullscreen.set(fullscreen);
+    }
+
     fn workspace_bounds(&self) -> Option<(f64, f64, f64, f64)> {
         if self.surfaces.is_empty() {
             return None;
@@ -610,6 +663,50 @@ impl wayland_client::Dispatch<wl_touch::WlTouch,()> for WlState {
     }
 }
 impl ShmHandler for WlState { fn shm_state(&mut self) -> &mut Shm { &mut self.shm } }
+impl wayland_client::Dispatch<OrgKdePlasmaWindowManagement, ()> for WlState {
+    fn event(state: &mut Self, manager: &OrgKdePlasmaWindowManagement,
+             event: <OrgKdePlasmaWindowManagement as wayland_client::Proxy>::Event,
+             _: &(), _: &Connection, qh: &QueueHandle<Self>) {
+        if let pwm::org_kde_plasma_window_management::Event::WindowWithUuid { uuid, .. } = event {
+            if state.plasma_windows.len() >= 128 { return; }
+            let window = manager.get_window_by_uuid(uuid, qh, ());
+            let key = window.id().protocol_id();
+            state.plasma_windows.entry(key).or_insert_with(|| PlasmaWindow {
+                _proxy: window, title: String::new(), app_id: String::new(),
+                resource_name: String::new(), resource_class: String::new(), state: 0,
+            });
+            state.refresh_wps_state();
+        }
+    }
+}
+impl wayland_client::Dispatch<OrgKdePlasmaWindow, ()> for WlState {
+    fn event(state: &mut Self, window: &OrgKdePlasmaWindow,
+             event: <OrgKdePlasmaWindow as wayland_client::Proxy>::Event,
+             _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        use pwm::org_kde_plasma_window::Event;
+        let key = window.id().protocol_id();
+        match event {
+            Event::TitleChanged { title } => {
+                if let Some(item) = state.plasma_windows.get_mut(&key) { item.title = title; }
+            }
+            Event::AppIdChanged { app_id } => {
+                if let Some(item) = state.plasma_windows.get_mut(&key) { item.app_id = app_id; }
+            }
+            Event::ResourceNameChanged { resource_name } => {
+                if let Some(item) = state.plasma_windows.get_mut(&key) { item.resource_name = resource_name; }
+            }
+            Event::ResourceClassChanged { resource_class } => {
+                if let Some(item) = state.plasma_windows.get_mut(&key) { item.resource_class = resource_class; }
+            }
+            Event::StateChanged { flags } => {
+                if let Some(item) = state.plasma_windows.get_mut(&key) { item.state = flags; }
+            }
+            Event::Unmapped => { state.plasma_windows.remove(&key); }
+            _ => {}
+        }
+        state.refresh_wps_state();
+    }
+}
 delegate_compositor!(WlState);
 delegate_output!(WlState);
 delegate_shm!(WlState);
@@ -633,12 +730,24 @@ pub fn run(prepared:PreparedWayland,fonts:Fonts,icon:Option<Pixmap>,icon_big:Opt
     let vp_manager = registry_state.bind_one::<ZwlrVirtualPointerManagerV1,WlState,()>(&qh,2..=2,()).ok();
     let fs_manager = registry_state.bind_one::<WpFractionalScaleManagerV1,WlState,()>(&qh,1..=1,()).ok();
     let viewporter = registry_state.bind_one::<WpViewporter,WlState,()>(&qh,1..=1,()).ok();
+    let plasma_manager = registry_state.bind_one::<OrgKdePlasmaWindowManagement,WlState,()>(&qh,17..=23,()).ok();
+    // The wgpu OpenGL presentation path on Wayland can build a multi-second
+    // swapchain backlog under Plasma. Keep CPU tiny-skia as the safe default on
+    // this backend; SIDERA_WAYLAND_GPU=1 enables the throttled presenter for
+    // driver testing.
+    let requested_gpu = crate::gpu::requested();
+    let gpu_enabled = requested_gpu && std::env::var_os("SIDERA_WAYLAND_GPU").is_some();
+    if requested_gpu && !gpu_enabled {
+        log::info!("[GPU] Wayland 默认使用 CPU 上屏（SIDERA_WAYLAND_GPU=1 可启用实验性 GPU 路径）");
+    }
     let mut state = WlState {registry_state,seat_state:SeatState::new(&globals,&qh),output_state:OutputState::new(&globals,&qh),
         shm,conn:conn.clone(),compositor,layer_shell,vk_manager,vp_manager,fs_manager,viewporter,
         vk:Rc::new(RefCell::new(None)),uinput:Rc::new(RefCell::new(crate::uinput::KeyInjector::new())),
         surfaces:Vec::new(),seats:Vec::new(),next_touch:0,desktop:Desktop::new(fonts,icon,icon_big,single),
         evdev_sizes:None,evdev_contacts:HashMap::new(),evdev_reference:(1.0,1.0),evdev_sizes_tried:false,
-        gpu_enabled:crate::gpu::requested(),backend_pref:crate::gpu::preferred_backend()};
+        plasma_manager,plasma_windows:HashMap::new(),
+        wps_foreground:Rc::new(Cell::new(None)),wps_fullscreen:Rc::new(Cell::new(false)),
+        gpu_enabled,backend_pref:crate::gpu::preferred_backend()};
     let mut event_loop: EventLoop<WlState> = EventLoop::try_new()?;
     let handle = event_loop.handle();
     WaylandSource::new(conn.clone(),event_queue).insert(handle.clone())?;
