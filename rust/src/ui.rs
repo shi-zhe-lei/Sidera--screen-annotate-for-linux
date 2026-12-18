@@ -8,6 +8,9 @@ use tiny_skia::{
 };
 
 use crate::app::App;
+#[path = "ui/classroom_timer.rs"]
+mod classroom_timer;
+pub(crate) use classroom_timer::{display_region as timer_display_region, panel_region as timer_panel_region};
 use crate::text::Fonts;
 use crate::ui_icons::{self as icons, Glyph};
 use crate::ui_theme::{self as theme, alpha, c};
@@ -46,6 +49,7 @@ pub enum Btn {
     Exit,
     Whiteboard,
     Screenshot,
+    ClassroomTimer,
 }
 
 impl Btn {
@@ -88,6 +92,7 @@ pub enum SetHit {
     WpsRemove,
     WpsRegister,
     ProcessBlock,
+    ClassroomTimer,
     ThemeAccent,
     ClearLog,
     SysInfo,
@@ -156,6 +161,7 @@ pub enum Control {
     Picker(crate::settings_state::PickerHit),
     Sidebar(Btn, bool), Popup(PopupHit), Setting(SetHit),
     Slider(SliderId), Confirm(ConfirmHit), DiagClose,
+    Timer(crate::classroom_timer::Action),
     PageCount(bool), PagePicker(PagePickerHit), Whiteboard(WhiteboardControl),
 }
 
@@ -188,6 +194,13 @@ pub fn control_enabled(app: &App, control: Control) -> bool {
     }
     if matches!(control, Control::PageCount(_)) { return app.page_picker_context().is_some(); }
     if matches!(control, Control::Sidebar(Btn::Restore, _)) { return app.can_restore_cleared(); }
+    if matches!(control, Control::Sidebar(Btn::ClassroomTimer, _)) { return app.classroom_timer_enabled; }
+    if matches!(control, Control::Timer(
+        crate::classroom_timer::Action::Preset(_) | crate::classroom_timer::Action::AdjustMinutes(_)
+    )) {
+        return app.classroom_timer_enabled && app.classroom_timer.status != crate::classroom_timer::Status::Running;
+    }
+    if matches!(control, Control::Timer(_)) { return app.classroom_timer_enabled; }
     if let Control::Whiteboard(hit) = control {
         return whiteboard::control_bounds(app, hit).is_some();
     }
@@ -246,6 +259,13 @@ pub fn control_at(app: &App, x: i32, y: i32) -> Option<Control> {
     if app.eraser_popup_visible && eraser_popup_rect(app).contains(x, y) {
         return eraser_popup_hit(app, x, y).map(Control::Popup);
     }
+    if app.classroom_timer_enabled {
+        for right in [false, true] {
+            if timer_panel_region(app, right).is_some_and(|r| r.contains(x, y)) {
+                return classroom_timer::hit(app, x, y).map(Control::Timer);
+            }
+        }
+    }
     sidebar_control_at(app, x, y)
         .or_else(|| whiteboard_hit(app, x, y).map(Control::Whiteboard))
 }
@@ -280,6 +300,7 @@ pub fn control_rect(app: &App, control: Control) -> Option<R> {
     if app.confirm_quit && !matches!(control, Control::Confirm(_)) { return None; }
     if app.settings_open && !matches!(control, Control::Setting(_) | Control::Slider(_) | Control::Confirm(_) | Control::DiagClose) { return None; }
     match control {
+        Control::Timer(action) if app.classroom_timer_enabled => classroom_timer::control_bounds(app, action),
         Control::Process(hit) if app.process_block_open => process_block_controls(app).into_iter().find(|(h,_)|*h==hit).map(|(_,r)|r),
         Control::PageCount(right) if app.sidebar_page_visible() && !app.collapsed => Some(sidebar_page_rect(app, right)),
         Control::PagePicker(hit) if app.page_picker.is_some() => Some(page_picker_control_rect(app, hit)),
@@ -309,7 +330,7 @@ fn draw_press_feedback(app: &App, ctx: &mut Ctx) {
     let Some(press) = app.press.filter(|p| p.active && !p.expired()) else { return };
     // The toolbar and popups draw their own feedback as part of the control.
     if matches!(press.control, Control::Sidebar(..) | Control::PageCount(_) | Control::Popup(_)
-        | Control::PagePicker(_) | Control::Whiteboard(_)) { return; }
+        | Control::PagePicker(_) | Control::Whiteboard(_) | Control::Timer(_)) { return; }
     if !control_enabled(app, press.control) { return; }
     let Some(r) = control_rect(app, press.control) else { return };
     if matches!(press.control, Control::Slider(_)
@@ -644,7 +665,8 @@ fn expanded_sidebar_rect(app: &App, right: bool) -> R {
 // Cover only the edge strip while moving, then release the hidden toolbar area.
 pub fn sidebar_transition_rect(app: &App, right: bool) -> R {
     let w = app.sb_width() + 4;
-    let full = crate::app::sb_height_of(app.sb_scale);
+    let full = crate::app::sb_height_of(app.sb_scale)
+        + if app.classroom_timer_enabled { app.sb_btn() + 6 } else { 0 };
     // Include every position between the full toolbar and its tucked tab.
     // Near the bottom, expanding tools rise into view instead of being clipped.
     let y = app.sidebar_y(full).max(0);
@@ -762,6 +784,9 @@ fn expanded_sidebar_buttons(app: &App, right: bool) -> Vec<(Btn, R)> {
         v.push((k, R { y, ..pen }));
         y += step;
         if k == Btn::Prev { y += app.sidebar_page_space() - group_gap; }
+    }
+    if app.classroom_timer_enabled {
+        v.push((Btn::ClassroomTimer, R { y, ..pen }));
     }
     v
 }
@@ -1517,6 +1542,7 @@ fn render_region_inner(
             }
         }
 
+        classroom_timer::draw(app, fonts, &mut ctx);
         if app.pen_popup_visible {
             draw_pen_popup(app, fonts, &mut ctx);
         }
@@ -1847,6 +1873,11 @@ fn draw_btn(app: &App, fonts: &Fonts, ctx: &mut Ctx, k: Btn, right: bool, r: R) 
             button_surface(app, ctx, control, r, radius, c(palette.danger_light), c(palette.danger));
             c(palette.danger)
         }
+        Btn::ClassroomTimer if app.classroom_timer_enabled && app.classroom_timer.open
+            && app.timer_panel_right == right => {
+            button_surface(app, ctx, control, r, radius, c(palette.accent_light), c(palette.accent_line));
+            c(palette.text)
+        }
         Btn::Cursor | Btn::Pen | Btn::Eraser => c(palette.text),
         _ => {
             button_surface(app, ctx, control, r, radius, c(palette.paper), c(palette.control_border()));
@@ -1865,6 +1896,7 @@ fn draw_btn(app: &App, fonts: &Fonts, ctx: &mut Ctx, k: Btn, right: bool, r: R) 
         Btn::Undo => (Glyph::Undo, Some("撤销")),
         Btn::Whiteboard if app.whiteboard => (Glyph::CloseBoard, Some("退出")),
         Btn::Whiteboard => (Glyph::Board, Some("白板")),
+        Btn::ClassroomTimer => (Glyph::Clock, Some("计时器")),
     };
     if let Some(label) = caption.filter(|_| !app.toolbar_icons_only || saved) {
         let icon_height = if matches!(glyph, Glyph::CloseBoard) { r.h * 2 / 3 } else { r.h * 3 / 5 };

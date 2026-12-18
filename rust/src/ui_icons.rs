@@ -20,7 +20,7 @@ pub fn app_icon(size: u32) -> Option<tiny_skia::Pixmap> {
 
 #[derive(Clone, Copy)]
 pub enum Glyph {
-    Cursor, Pen, Eraser, Up, Down, More, Screenshot, CollapseLeft, CollapseRight,
+    Cursor, Pen, Eraser, Up, Down, More, Screenshot, Clock, CollapseLeft, CollapseRight,
     Trash, Undo, Restore, Board, CloseBoard, BoardColor, StartShow, EndShow,
     Settings, Flask, Check, Info, Warning, Document, Left, Right, Reset, Exit,
 }
@@ -127,6 +127,13 @@ pub fn draw(ctx: &mut Ctx, glyph: Glyph, x: f32, y: f32, size: f32, ink: Color, 
             path(&mut g, p.finish(), None, Some(ink));
             let mut p = PathBuilder::new(); p.push_circle(12.0, 13.0, 3.5);
             path(&mut g, p.finish(), None, Some(ink));
+        }
+        Glyph::Clock => {
+            let mut p = PathBuilder::new();
+            p.push_circle(12.0, 12.0, 8.0);
+            path(&mut g, p.finish(), None, Some(ink));
+            line(&mut g, (12.0, 7.0), (12.0, 12.0));
+            line(&mut g, (12.0, 12.0), (15.5, 14.5));
         }
         Glyph::CollapseLeft | Glyph::CollapseRight => {
             let (edge, tip, tail) = if matches!(glyph, Glyph::CollapseLeft) {

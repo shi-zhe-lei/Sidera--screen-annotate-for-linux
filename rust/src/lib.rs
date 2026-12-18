@@ -5,6 +5,7 @@
 // Copyright (C) 2026 Carl_Jin   GNU GPL v3
 
 pub mod app;
+pub mod classroom_timer;
 pub mod settings_state;
 pub mod settings_panel;
 pub mod value_input;
@@ -550,6 +551,9 @@ pub fn apply_input_shape(rt: &Rt, app: &App) {
         let mut rects = Vec::new();
         for right in [false, true] {
             rects.extend(rect_of(app, ui::sidebar_input_rect(app, right), 4));
+            if let Some(timer_panel) = ui::timer_panel_region(app, right) {
+                rects.extend(rect_of(app, timer_panel, 0));
+            }
         }
         if app.pen_popup_visible {
             rects.extend(rect_of(app, ui::pen_popup_rect(app), 4));
@@ -567,6 +571,8 @@ pub fn apply_input_shape(rt: &Rt, app: &App) {
 pub fn close_all_popups(rt: &Rt, app: &mut App) {
     // Capture the old bounds before hiding the panels. A stroke only redraws
     // its own small area; forgetting these bounds leaves a torn popup behind.
+    let timer_panels = [ui::timer_panel_region(app, false), ui::timer_panel_region(app, true)];
+    let timer_was_open = app.classroom_timer.open;
     let regions = [
         app.pen_popup_visible.then(|| ui::pen_popup_rect(app).with_paint_margin()),
         app.eraser_popup_visible.then(|| ui::eraser_popup_rect(app).with_paint_margin()),
@@ -574,6 +580,7 @@ pub fn close_all_popups(rt: &Rt, app: &mut App) {
     ];
     app.pen_popup_visible = false;
     app.eraser_popup_visible = false;
+    app.classroom_timer.open = false;
     if app.page_picker.take().is_some() {
         if app.settings_ui.editor.as_ref().is_some_and(|e|e.target==value_input::Target::Page) {
             app.settings_ui.editor=None;
@@ -582,10 +589,65 @@ pub fn close_all_popups(rt: &Rt, app: &mut App) {
         for right in [false, true] { rt.redraw(app, ui::sidebar_page_rect(app, right)); }
     }
     app.open_anim = 0;
-    if regions.iter().any(Option::is_some) {
+    let timer_changed = timer_was_open || timer_panels.iter().any(Option::is_some);
+    if timer_changed {
+        for right in [false, true] {
+            if app.classroom_timer_enabled {
+                rt.redraw_control(app, ui::Control::Sidebar(Btn::ClassroomTimer, right));
+            }
+            if let Some(r) = timer_panels[usize::from(right)] {
+                rt.redraw(app, r.with_paint_margin());
+            }
+        }
+    }
+    if regions.iter().any(Option::is_some) || timer_changed {
         apply_input_shape(rt, app);
         for r in regions.into_iter().flatten() { rt.redraw(app, r); }
     }
+}
+
+fn over_timer(app: &App, x: i32, y: i32) -> bool {
+    [false, true].into_iter()
+        .filter_map(|right| ui::timer_panel_region(app, right))
+        .any(|r| r.contains(x, y))
+}
+
+fn apply_timer_action(rt: &Rt, app: &mut App, action: classroom_timer::Action) {
+    if !app.classroom_timer_enabled { return; }
+    let old_panels = [ui::timer_panel_region(app, false), ui::timer_panel_region(app, true)];
+    let old_display = ui::timer_display_region(app);
+    let was_open = app.classroom_timer.open;
+    classroom_timer::play_sound(app.classroom_timer.apply(action, Instant::now()));
+    let new_panels = [ui::timer_panel_region(app, false), ui::timer_panel_region(app, true)];
+    if old_panels != new_panels { apply_input_shape(rt, app); }
+    if was_open != app.classroom_timer.open {
+        for right in [false, true] {
+            rt.redraw_control(app, ui::Control::Sidebar(Btn::ClassroomTimer, right));
+        }
+    }
+    for (old, new) in old_panels.into_iter().zip(new_panels) {
+        if let Some(r) = union_rect(old, new) { rt.redraw(app, r.with_paint_margin()); }
+    }
+    if let Some(r) = union_rect(old_display, ui::timer_display_region(app)) {
+        rt.redraw(app, r.with_paint_margin());
+    }
+}
+
+fn toggle_timer_panel(rt: &Rt, app: &mut App, right: bool) {
+    if !app.classroom_timer_enabled { return; }
+    let open = !(app.classroom_timer.open && app.timer_panel_right == right);
+    close_all_popups(rt, app);
+    if open {
+        app.classroom_timer.open = true;
+        app.timer_panel_right = right;
+    }
+    for side in [false, true] {
+        rt.redraw_control(app, ui::Control::Sidebar(Btn::ClassroomTimer, side));
+        if let Some(r) = ui::timer_panel_region(app, side) {
+            rt.redraw(app, r.with_paint_margin());
+        }
+    }
+    apply_input_shape(rt, app);
 }
 
 /// 当前点是否落在任何 UI 元素上（侧栏/弹窗/更多菜单/设置面板）。
@@ -594,6 +656,7 @@ pub fn over_ui(app: &App, x: i32, y: i32) -> bool {
     if app.show_input_group_prompt { return true; }
     if app.settings_ui.modal() || app.process_block_open { return true; }
     if app.confirm_quit || app.show_diag { return true; }
+    if over_timer(app, x, y) { return true; }
     if app.page_picker.is_some() && ui::page_picker_rect(app).contains(x, y) { return true; }
     for right in [false, true] {
         if ui::sidebar_input_rect(app, right).contains(x, y) {
@@ -623,7 +686,8 @@ pub fn dismiss_capture(app: &App) -> bool {
     app.mode == 0
         && (app.pen_popup_visible
             || app.eraser_popup_visible
-            || app.page_picker.is_some())
+            || app.page_picker.is_some()
+            || (app.classroom_timer_enabled && app.classroom_timer.open))
 }
 
 /// 该逻辑坐标是否属于覆盖层“可交互”区域（与 apply_input_shape 一致）。
@@ -1523,6 +1587,15 @@ pub fn handle_settings_hit(rt: &Rt, app: &mut App, hit: SetHit) {
             app::save_settings(app);
             rt.redraw_full(app);
         }
+        SetHit::ClassroomTimer => {
+            let old = app.classroom_timer_enabled;
+            app.settings_ui.begin_toggle(ui::Control::Setting(hit), old);
+            app.classroom_timer_enabled = !old;
+            if !app.classroom_timer_enabled { app.classroom_timer.disable(); }
+            app::save_settings(app);
+            apply_input_shape(rt, app);
+            rt.redraw_full(app);
+        }
         SetHit::ResetSlider(id) => {
             apply_slider(app, id, id.default_value());
             app::save_settings(app);
@@ -1727,6 +1800,7 @@ fn handle_whiteboard_press(rt: &Rt, app: &mut App, ip: &mut Ip, x: i32, y: i32, 
         return false;
     }
     if ip.wb_before.is_some() || ip.wb_lasso || ip.wb_sel_drag.is_some() { return true; }
+    if over_timer(app, x, y) { return false; }
     if (app.pen_popup_visible && ui::pen_popup_rect(app).contains(x,y))
         || (app.eraser_popup_visible && ui::eraser_popup_rect(app).contains(x,y))
         || [false,true].into_iter().any(|side| ui::sidebar_input_rect(app,side).contains(x,y)) {
@@ -1835,6 +1909,7 @@ pub fn on_press(
         }
     }
     let hit = ui::control_at(app, x, y);
+    if hit.is_none() && over_timer(app, x, y) { return; }
     app.tool_selector.forget_opening_tap();
     if hit.and_then(ui::Control::tool_segment).is_none() && !app.settings_open && !app.confirm_quit && !app.show_diag
         && ui::sidebar_animating(app) && [false, true].into_iter()
@@ -1951,6 +2026,12 @@ fn activate_press(
         }
         if let Some(hit) = ui::settings_hit(app, x, y) {
             handle_settings_hit(rt, app, hit);
+        }
+        return;
+    }
+    if let Some(ui::Control::Timer(action)) = ui::control_at(app, x, y) {
+        if button == 1 && ui::control_enabled(app, ui::Control::Timer(action)) {
+            apply_timer_action(rt, app, action);
         }
         return;
     }
@@ -2189,6 +2270,7 @@ pub fn handle_btn(rt: &Rt, app: &mut App, wps: Option<&WpsBridge>, k: Btn, right
             rt.redraw_full(app);
         }
         Btn::Screenshot => do_screenshot(rt, app),
+        Btn::ClassroomTimer => toggle_timer_panel(rt, app, right),
     }
     let _ = right;
 }
@@ -3100,7 +3182,16 @@ pub fn tick_shared(rt: &Rt, app: &mut App, ip: &mut Ip,
         app.settings_ui.toast_until=0;
         if app.settings_open {rt.redraw(app,ui::settings_rect(app));}
     }
+    let launch_was_active = app.launch.active();
     tick_launch(rt, app, wps_bridge, update.connected);
+    if launch_was_active && !app.launch.active() && app.classroom_timer_enabled {
+        for right in [false, true] {
+            if let Some(r) = ui::timer_panel_region(app, right) {
+                rt.redraw(app, r.with_paint_margin());
+            }
+        }
+        if let Some(r) = ui::timer_display_region(app) { rt.redraw(app, r.with_paint_margin()); }
+    }
     tick_sidebar_countdown(rt, app, Instant::now());
     // Limit X11 round trips in the periodic repaint path. User actions also
     // check focus directly so they cannot use stale navigation availability.
@@ -3307,6 +3398,18 @@ pub fn tick_shared(rt: &Rt, app: &mut App, ip: &mut Ip,
     }
     tick_thumbnails(rt, app, wps_bridge);
     let presentation_frame = Instant::now();
+    if app.classroom_timer_enabled {
+        let (timer_changed, cue) = app.classroom_timer.advance(presentation_frame);
+        classroom_timer::play_sound(cue);
+        if timer_changed {
+            if let Some(r) = ui::timer_display_region(app) { rt.redraw(app, r.with_paint_margin()); }
+            if app.classroom_timer.status == classroom_timer::Status::Finished {
+                for right in [false, true] {
+                    if let Some(r) = ui::timer_panel_region(app, right) { rt.redraw(app, r.with_paint_margin()); }
+                }
+            }
+        }
+    }
     if app.screenshot_feedback.advance_at(presentation_frame) && !app.collapsed {
         for right in [false, true] { rt.redraw_control(app, ui::Control::Sidebar(Btn::Screenshot, right)); }
     }
@@ -3342,9 +3445,15 @@ pub fn tick_shared(rt: &Rt, app: &mut App, ip: &mut Ip,
     }
 
     if ui::sidebar_animating(app) {
+        let old_panels = [ui::timer_panel_region(app, false), ui::timer_panel_region(app, true)];
         app.drawing_tools.advance_at(Instant::now());
         app.finish_sidebar_animation();
         for right in [false, true] { rt.redraw(app, ui::sidebar_transition_rect(app, right)); }
+        for (right, old) in [false, true].into_iter().zip(old_panels) {
+            if let Some(r) = union_rect(old, ui::timer_panel_region(app, right)) {
+                rt.redraw(app, r.with_paint_margin());
+            }
+        }
         if !ui::sidebar_animating(app) { apply_input_shape(rt, app); }
     }
 

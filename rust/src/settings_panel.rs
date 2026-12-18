@@ -41,7 +41,7 @@ fn quit_rect(app:&App)->R {
 fn both_backends(app:&App)->bool { app.render_backends.get() == 3 }
 
 fn count(app:&App)->usize {match app.settings_ui.tab {
-    Tab::Appearance=>7,Tab::General=>9+usize::from(both_backends(app)),Tab::Addins=>3,Tab::About=>5,
+    Tab::Appearance=>7,Tab::General=>10+usize::from(both_backends(app)),Tab::Addins=>3,Tab::About=>5,
     Tab::Experimental=>0,
 }}
 fn addins_notice_rect(app:&App)->Option<R> {
@@ -96,6 +96,7 @@ pub fn controls(app:&App)->Vec<(SetHit,R)> {
             if both { if let Some(r)=row(app,6){out.push((SetHit::RenderBackend,r));} }
             if let Some(r)=row(app,if both {7} else {6}){out.push((SetHit::ProcessBlock,r));}
             if let Some(r)=row(app,if both {8} else {7}){out.push((SetHit::PreviewCache,r));}
+            if let Some(r)=row(app,if both {10} else {9}){out.push((SetHit::ClassroomTimer,r));}
         },
         Tab::Addins=>for (hit,i) in [(SetHit::WpsRegister,1),(SetHit::WpsRemove,2)] {if let Some(r)=row(app,i){out.push((hit,r));}},
         Tab::About=>{
@@ -298,6 +299,14 @@ fn draw_content(app:&App,fonts:&Fonts,ctx:&mut Ctx,icon:Option<&Pixmap>) {
                 (Tab::General,6)=>card(ctx,fonts,r,"进程屏蔽  ›","选择需要暂停的进程",0),
                 (Tab::General,8) if both_backends(app) => page_cache_row(ctx,fonts,app,r),
                 (Tab::General,7)=>page_cache_row(ctx,fonts,app,r),
+                (Tab::General,10) if both_backends(app) => {
+                    card(ctx,fonts,r,"课堂计时器","启用后左右工具栏显示计时器按钮",62);
+                    toggle(ctx,app,r,ui::Control::Setting(SetHit::ClassroomTimer),app.classroom_timer_enabled);
+                },
+                (Tab::General,9) => {
+                    card(ctx,fonts,r,"课堂计时器","启用后左右工具栏显示计时器按钮",62);
+                    toggle(ctx,app,r,ui::Control::Setting(SetHit::ClassroomTimer),app.classroom_timer_enabled);
+                },
                 (Tab::Addins,0)=>{card(ctx,fonts,r,"WPS 联动","始终开启，打开 WPS 后自动连接",94);text(ctx,fonts,if app.wps_connected {"● 已连接"}else{"○ 等待连接"},R {x:r.x+r.w-98,w:84,..r},12.0,palette.muted);},
                 (Tab::Addins,1)=>card(ctx,fonts,r,"重新登记加载项  ›","修复当前用户的 WPS 加载项登记",0),
                 (Tab::Addins,2)=>card(ctx,fonts,r,"清除加载项登记  ›","停止放映联动，可重新登记恢复",0),

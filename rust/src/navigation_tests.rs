@@ -2426,6 +2426,51 @@ fn whiteboard_shape_menu_creates_the_selected_conic_in_edit_mode() {
 }
 
 #[test]
+fn classroom_timer_is_opt_in_and_both_sidebars_mirror_the_panel() {
+    let (rt, mut app, _) = fixture(false);
+    app.configure_geometry(1280, 900, 1.0);
+    let timer_control = |right| ui::Control::Sidebar(Btn::ClassroomTimer, right);
+    // Default off: no timer buttons and no panels.
+    assert!(!app.classroom_timer_enabled);
+    assert!(ui::control_rect(&app, timer_control(false)).is_none());
+    assert!(ui::control_rect(&app, timer_control(true)).is_none());
+    assert!(ui::timer_panel_region(&app, false).is_none());
+    assert!(ui::timer_panel_region(&app, true).is_none());
+
+    let minimal_height = app.sb_height();
+    app.classroom_timer_enabled = true;
+    assert_eq!(app.sb_height(), minimal_height + app.sb_btn() + 6);
+    let left = ui::control_rect(&app, timer_control(false)).unwrap();
+    let right = ui::control_rect(&app, timer_control(true)).unwrap();
+    assert_eq!(left.y, right.y);
+    assert_eq!((left.w, left.h), (right.w, right.h));
+
+    let tap = |app: &mut App, ip: &mut Ip, at: ui::R| {
+        let (x, y) = (at.x + at.w / 2, at.y + at.h / 2);
+        on_press(&rt, app, ip, None, x, y, 1);
+        on_release(&rt, app, ip, None, x, y, 1);
+    };
+    let mut ip = Ip::default();
+    tap(&mut app, &mut ip, left);
+    let left_panel = ui::timer_panel_region(&app, false).expect("left panel opens");
+    assert!(ui::timer_panel_region(&app, true).is_none());
+    let left_rail = ui::sidebar_rect(&app, false);
+    assert_eq!(left_panel.x, left_rail.x + left_rail.w + 6);
+
+    tap(&mut app, &mut ip, right);
+    let right_panel = ui::timer_panel_region(&app, true).expect("right panel opens");
+    assert!(ui::timer_panel_region(&app, false).is_none());
+    let right_rail = ui::sidebar_rect(&app, true);
+    assert_eq!(right_panel.x + right_panel.w + 6, right_rail.x);
+    assert_eq!(left_panel.w, right_panel.w);
+    assert_eq!(left_panel.h, right_panel.h);
+    assert_eq!(left_panel.y, right_panel.y);
+
+    tap(&mut app, &mut ip, right);
+    assert!(ui::timer_panel_region(&app, true).is_none());
+}
+
+#[test]
 #[ignore]
 fn page_flip_cost_1080p() {
     let (_rt, mut app, _) = fixture(false);

@@ -220,6 +220,10 @@ pub struct App {
     pub collapsed: bool,
     /// Seewo Whiteboard 5 or Sapientia is visible: collapse the toolbar and refuse to open it.
     pub avoid_active: bool,
+    /// Optional classroom countdown timer, disabled by default.
+    pub classroom_timer_enabled: bool,
+    pub classroom_timer: crate::classroom_timer::Timer,
+    pub timer_panel_right: bool,
     pub drawing_tools: crate::toolbar::DrawingTools,
     pub tool_selector: crate::toolbar::ToolSelector,
     pub sidebar_drag: Option<crate::ui::SidebarDragFeedback>,
@@ -405,6 +409,9 @@ impl App {
             launch: crate::launch::Launch::default(),
             collapsed: false,
             avoid_active: false,
+            classroom_timer_enabled: false,
+            classroom_timer: Default::default(),
+            timer_panel_right: false,
             drawing_tools: crate::toolbar::DrawingTools::default(),
             tool_selector: crate::toolbar::ToolSelector::default(),
             sidebar_drag: None,
@@ -526,7 +533,9 @@ impl App {
     pub fn sb_height(&self) -> i32 {
         let base = sb_compact_height_of(self.sb_scale) + self.drawing_tools_height()
             - self.sb_page_h() - 6 + self.sidebar_page_space();
-        if self.whiteboard { base - (self.sb_btn() + 6) } else { base }
+        let mut height = if self.whiteboard { base - (self.sb_btn() + 6) } else { base };
+        if self.classroom_timer_enabled { height += self.sb_btn() + 6; }
+        height
     }
     /// Keep the visible toolbar on screen without losing its preferred anchor.
     /// Height changes (tools, page count, scale) share these bounds with dragging.
@@ -634,6 +643,7 @@ impl App {
             self.sidebar_anim_from = self.sidebar_retract();
             self.sidebar_anim_start = Some(now);
             self.collapsed = collapsed;
+            if collapsed { self.classroom_timer.open = false; }
         }
         self.sidebar_collapsed_since = start;
         if let Some(remaining) = self.sidebar_countdown_at(now) { self.sidebar_countdown = remaining; }
@@ -1371,6 +1381,10 @@ fn parse_settings(app: &mut App, content: &str) {
             }
             "whiteboardDots" | "whiteboardDotSize" => {}
             "processBlock" => app.process_block_enabled = v == "1",
+            "classroomTimer" => {
+                app.classroom_timer_enabled = v == "1";
+                if !app.classroom_timer_enabled { app.classroom_timer.disable(); }
+            }
             // Pen choices last only for this session; ignore values saved by older versions.
             "penColor" | "penSize" => {}
             "eraserSize" => {
@@ -1412,7 +1426,7 @@ pub fn save_settings(app: &App) {
 
 fn serialize_settings(app: &App) -> String {
     format!(
-        "configVersion=4\nwpsDebug={}\nwpsTestMode={}\nstartupDelay={}\nsidebarExpandMinutes={}\nsbScale={:.2}\nsidebarAlpha={}\nfadeToolbarDuringShow={}\ntoolbarIconsOnly={}\nrenderCompat={}\nrenderBackend={}\npreviewCacheEnabled={}\npreviewCachePages={}\nprocessBlock={}\neraserSize={}\nlargeTouchThreshold={}\nlargeEraseScale10={}\ntheme={}\nthemeAccent={}\n",
+        "configVersion=4\nwpsDebug={}\nwpsTestMode={}\nstartupDelay={}\nsidebarExpandMinutes={}\nsbScale={:.2}\nsidebarAlpha={}\nfadeToolbarDuringShow={}\ntoolbarIconsOnly={}\nrenderCompat={}\nrenderBackend={}\npreviewCacheEnabled={}\npreviewCachePages={}\nprocessBlock={}\nclassroomTimer={}\neraserSize={}\nlargeTouchThreshold={}\nlargeEraseScale10={}\ntheme={}\nthemeAccent={}\n",
         1,
         1,
         app.startup_delay,
@@ -1426,6 +1440,7 @@ fn serialize_settings(app: &App) -> String {
         u8::from(app.preview_cache_enabled),
         app.preview_cache_pages.clamp(1, 5),
         if app.process_block_enabled { 1 } else { 0 },
+        u8::from(app.classroom_timer_enabled),
         app.cur_eraser,
         app.large_touch_threshold as i32,
         app.large_erase_scale10,
@@ -1826,6 +1841,19 @@ mod theme_tests {
         let mut current = make();
         parse_settings(&mut current, "configVersion=4\npreviewCacheEnabled=0\n");
         assert!(!current.preview_cache_enabled);
+    }
+
+    #[test]
+    fn classroom_timer_setting_defaults_off_and_round_trips() {
+        let make = || App::new(Pixmap::new(120, 100).unwrap(), 120, 100);
+        let mut app = make();
+        assert!(!app.classroom_timer_enabled);
+        parse_settings(&mut app, "classroomTimer=1\n");
+        assert!(app.classroom_timer_enabled);
+        assert!(serialize_settings(&app).contains("classroomTimer=1"));
+        parse_settings(&mut app, "classroomTimer=0\n");
+        assert!(!app.classroom_timer_enabled);
+        assert!(serialize_settings(&app).contains("classroomTimer=0"));
     }
 
     #[test]

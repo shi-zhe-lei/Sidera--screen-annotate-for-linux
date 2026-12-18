@@ -2,6 +2,7 @@
 //! application event loop, WPS connection, input injection or test runner.
 #![allow(dead_code)]
 #[path = "../src/app.rs"] mod app;
+#[path = "../src/classroom_timer.rs"] mod classroom_timer;
 #[path = "../src/settings_state.rs"] mod settings_state;
 #[path = "../src/settings_panel.rs"] mod settings_panel;
 #[path = "../src/value_input.rs"] mod value_input;
