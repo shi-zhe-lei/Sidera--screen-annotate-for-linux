@@ -61,6 +61,7 @@ fn fresh() -> App {
     a.wps_can_jump = true;
     a.wps_deck_epoch = 1;
     set_presentation(&mut a, ui::PresentationAction::Start);
+    a.align_sidebar();
     a
 }
 
@@ -116,13 +117,144 @@ fn main() {
     let out = Path::new(&out);
     std::fs::create_dir_all(out).unwrap();
     let mut fonts = Fonts::load();
-    // Optional font copied from the target machine, useful on minimal builders
-    // without CJK fonts. This changes only the artwork renderer, not the app.
-    if let Some(path) = std::env::args().nth(2) {
-        let data = std::fs::read(&path).expect("read preview font");
-        fonts.list.insert(0, ab_glyph::FontArc::try_from_vec(data).expect("load preview font"));
+    // Match the installed app even on a build host with different system fonts.
+    // An explicit preview font still takes precedence over the packaged one.
+    let packaged = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/fonts/NotoSansCJKsc-Regular.otf");
+    if let Some(path) = std::env::args_os().nth(2).map(std::path::PathBuf::from)
+        .or_else(|| packaged.is_file().then_some(packaged)) {
+        fonts.list.insert(0, text::load_face(&path).expect("load preview font"));
     }
     let icon = icon(44);
+    let mut pointers = Pixmap::new(660, 368).unwrap();
+    pointers.fill(c(0xF8F9FA));
+    for (row, bg) in [0xF8F9FA, 0x202327].into_iter().enumerate() {
+        let y = row as i32 * 184;
+        let mut strip = Pixmap::new(660, 184).unwrap();
+        strip.fill(c(bg));
+        use sidera_core::cursor::ToolCursor;
+        for (x, tool) in [(58, ToolCursor::Pen(0xff3030)), (168, ToolCursor::Eraser(20)),
+            (264, ToolCursor::Eraser(30)), (392, ToolCursor::Eraser(60)), (560, ToolCursor::Eraser(80))] {
+            let img = tool.image(2.0).unwrap().bitmap;
+            paste(&mut strip, &img, (x - img.width() as i32 / 2) as f32, 92.0 - img.height() as f32 / 2.0, 1.0);
+        }
+        paste(&mut pointers, &strip, 0.0, y as f32, 1.0);
+    }
+    pointers.save_png(out.join("tool-cursors.png")).unwrap();
+    let mut erasing = Pixmap::new(660, 392).unwrap();
+    erasing.fill(c(0xF8F9FA));
+    for (x, text) in [(90.0, "悬停"), (300.0, "擦除中"), (530.0, "松开")] {
+        label(&mut erasing, &fonts, text, x, 42.0, 20.0);
+    }
+    for (row, preference) in [ui_theme::Preference::Light, ui_theme::Preference::Dark].into_iter().enumerate() {
+        use sidera_core::cursor::ToolCursor;
+        let palette = ui_theme::Theme { preference, ..Default::default() }.palette();
+        let mut strip = Pixmap::new(660, 168).unwrap();
+        strip.fill(c(if row == 0 { 0xF8F9FA } else { 0x202327 }));
+        let idle = ToolCursor::Eraser(60);
+        let active = ToolCursor::Erasing { diameter: 60, accent: palette.accent };
+        for (x, tool) in [(110, idle), (330, active), (550, idle)] {
+            let image = tool.image(2.0).unwrap();
+            paste(&mut strip, &image.bitmap, (x - image.hot.0) as f32, (84 - image.hot.1) as f32, 1.0);
+        }
+        paste(&mut erasing, &strip, 0.0, 56.0 + row as f32 * 168.0, 1.0);
+    }
+    erasing.save_png(out.join("eraser-accent.png")).unwrap();
+
+    // Same ongoing stroke and toolbar layout in all three frames.
+    let mut writing = fresh();
+    writing.configure_geometry(400, 680, 1.0);
+    writing.begin_undo();
+    writing.is_drawing = true;
+    writing.last_pen_w = 5;
+    writing.last_pt = (288, 252);
+    let mut frames = Pixmap::new(1248, 748).unwrap();
+    frames.fill(c(0xE8EDE6));
+    let nib = sidera_core::cursor::ToolCursor::Pen(0xff2828).image(1.0).unwrap();
+    for (column, (caption, point)) in [
+        ("从画布起笔", (132, 303)), ("笔尖碰到左侧工具栏", (30, 336)), ("笔尖移开", (265, 424)),
+    ].into_iter().enumerate() {
+        let start = writing.last_pt;
+        paint::stroke_tapered(&mut writing, start, point, 5, 5);
+        writing.last_pt = point;
+        let x = 12.0 + column as f32 * 412.0;
+        label(&mut frames, &fonts, caption, x + 8.0, 36.0, 20.0);
+        let mut frame = Pixmap::new(400, 680).unwrap();
+        frame.fill(c(0xFFFFFF));
+        paste(&mut frame, &crop(&writing, &fonts, None, R { x: 0, y: 0, w: 400, h: 680 }), 0.0, 0.0, 1.0);
+        paste(&mut frame, &nib.bitmap, point.0 as f32 - nib.hot.0 as f32, point.1 as f32 - nib.hot.1 as f32, 1.0);
+        paste(&mut frames, &frame, x, 56.0, 1.0);
+    }
+    frames.save_png(out.join("toolbar-during-stroke.png")).unwrap();
+
+    // The settings panel and both rails share the same logical screen.
+    let mut startup = App::new(Pixmap::new(1, 1).unwrap(), 1120, 760);
+    startup.set_scale(2.0);
+    startup.settings_open = true;
+    startup.sidebar_alpha = 204;
+    startup.set_sidebar_startup_position(75);
+    let mut position = Pixmap::new(startup.canvas_w(), startup.canvas_h()).unwrap();
+    position.fill(c(0xEFF2F5));
+    paste(&mut position, &crop(&startup, &fonts, icon.as_ref(),
+        R { x: 0, y: 0, w: startup.screen_w, h: startup.screen_h }), 0.0, 0.0, 1.0);
+    position.save_png(out.join("toolbar-startup-position.png")).unwrap();
+
+    let mut attention = fresh();
+    attention.settings_open = true;
+    attention.settings_ui.tab = settings_state::Tab::General;
+    attention.theme.accent = ui_theme::Accent::Blue;
+    attention.settings_ui.ripple.start(0);
+    attention.settings_ui.ripple.advance(270);
+    for (name, relaunch) in [("settings-ripple.png", false), ("relaunch-ripple.png", true)] {
+        if relaunch {
+            attention.toolbar_ripple.start(0);
+            attention.toolbar_ripple.advance(270);
+        }
+        let mut preview = Pixmap::new(1280, 900).unwrap();
+        preview.fill(c(0xEFF1F4));
+        paste(&mut preview, &crop(&attention, &fonts, icon.as_ref(),
+            R { x: 0, y: 0, w: 1280, h: 900 }), 0.0, 0.0, 1.0);
+        preview.save_png(out.join(name)).unwrap();
+    }
+    let mut settings = fresh();
+    settings.settings_open = true;
+    settings.settings_ui.dialog = Some(settings_state::Dialog::Developer);
+    crop(&settings, &fonts, icon.as_ref(), ui::settings_rect(&settings))
+        .save_png(out.join("developer-confirm.png")).unwrap();
+    settings.settings_ui.dialog = None;
+    settings.settings_ui.tab = settings_state::Tab::Developer;
+    crop(&settings, &fonts, icon.as_ref(), ui::settings_rect(&settings))
+        .save_png(out.join("developer-options.png")).unwrap();
+    let mut eraser = fresh();
+    eraser.mode = 2;
+    eraser.eraser_popup_visible = true;
+    eraser.set_scale(2.0);
+    paint::stroke_tapered(&mut eraser, (640, 100), (710, 100), 5, 5);
+    let panel = ui::eraser_popup_rect(&eraser).with_paint_margin();
+    crop(&eraser, &fonts, None, panel).save_png(out.join("eraser-clear.png")).unwrap();
+    eraser.remember_before_clear();
+    eraser.clear_current_strokes();
+    crop(&eraser, &fonts, None, panel).save_png(out.join("eraser-discard.png")).unwrap();
+    // Keep the display scale fixed so the three toolbar sizes are comparable.
+    let mut palettes = Pixmap::new(1740, 1330).unwrap();
+    palettes.fill(c(0xE8EDE6));
+    for (percent, x) in [(50, 44.0), (100, 360.0), (140, 936.0)] {
+        let mut a = fresh();
+        a.set_scale(2.0);
+        a.sb_scale = percent as f64 / 100.0;
+        for mode in [1, 2] {
+            a.mode = mode;
+            a.pen_popup_visible = mode == 1;
+            a.eraser_popup_visible = mode == 2;
+            let rect = if mode == 1 { ui::pen_popup_rect(&a) } else { ui::eraser_popup_rect(&a) };
+            let tile = crop(&a, &fonts, None, rect.with_paint_margin());
+            let y = if mode == 1 { 744.0 - tile.height() as f32 } else { 776.0 };
+            if mode == 1 {
+                label(&mut palettes, &fonts, &format!("{percent}%"), x + 4.0, y - 30.0, 32.0);
+            }
+            paste(&mut palettes, &tile, x, y, 1.0);
+        }
+    }
+    palettes.save_png(out.join("classroom-palette-scale.png")).unwrap();
     let intro_icon = self::icon(splash_paint::ICON_PIXELS);
     let mut startup_states = Pixmap::new(1200, 800).unwrap();
     startup_states.fill(c(0xE8EDE6));
@@ -213,7 +345,10 @@ fn main() {
             a.drawing_tools.advance_at(start + std::time::Duration::from_millis(if column == 1 { 55 } else { 220 }));
         }
         if column >= 3 {
-            if column == 4 { a.toggle_whiteboard(); }
+            if column == 4 {
+                a.toggle_whiteboard();
+                a.tool_selector.advance_at(std::time::Instant::now() + std::time::Duration::from_millis(100));
+            }
             paint::stroke_tapered(&mut a, (100, 100), (130, 100), 5, 5);
             a.remember_before_clear();
             a.clear_current_strokes();
@@ -227,6 +362,42 @@ fn main() {
         paste(&mut drawer, &crop(&a, &fonts, None, r), x + 28.0, 119.0, drawer_scale);
     }
     drawer.save_png(out.join("classroom-drawer.png")).unwrap();
+
+    // Sample the real action rows at 2×, including the gap between the keys.
+    let mut restore = Pixmap::new(1216, 584).unwrap();
+    restore.fill(c(0xE8EDE6));
+    for (row, split) in [false, true].into_iter().enumerate() {
+        let mut a = fresh();
+        a.set_scale(2.0);
+        a.whiteboard = true;
+        a.toolbar_icons_only = split;
+        if split { a.theme.preference = ui_theme::Preference::Dark; }
+        let mut start = std::time::Instant::now();
+        a.begin_undo();
+        paint::stroke_tapered(&mut a, (100, 100), (130, 100), 5, 5);
+        a.advance_restore_at(start);
+        a.remember_before_clear();
+        a.clear_current_strokes();
+        a.advance_restore_at(start);
+        if split {
+            start += std::time::Duration::from_secs(1);
+            a.advance_restore_at(start);
+            a.begin_undo();
+            paint::stroke_tapered(&mut a, (100, 100), (130, 100), 5, 5);
+        }
+        let y = 36.0 + row as f32 * 282.0;
+        label(&mut restore, &fonts, if split { "重新落笔 · 仅图标" } else { "白板清空 · 图标和文字" }, 28.0, y, 21.0);
+        for (col, ms) in (0..=180).step_by(30).enumerate() {
+            a.advance_restore_at(start + std::time::Duration::from_millis(ms));
+            let area = ui::drawing_actions_rect(&a, split);
+            let rail = ui::sidebar_rect(&a, split);
+            let r = R { x: rail.x, w: rail.w, y: area.y - 5, h: area.h + 10 };
+            let x = 26.0 + col as f32 * 175.0;
+            paste(&mut restore, &crop(&a, &fonts, None, r), x, y + 16.0, 1.0);
+            if row == 1 { label(&mut restore, &fonts, &format!("{ms} ms"), x + 24.0, 568.0, 17.0); }
+        }
+    }
+    restore.save_png(out.join("classroom-restore-transition.png")).unwrap();
 
     // Fixed animation-time snapshots near the bottom edge; no desktop or input.
     let mut bottom = Pixmap::new(940, 126 + expanded_height).unwrap();
@@ -253,15 +424,41 @@ fn main() {
     for (column, title) in ["光标选中", "画笔选中", "橡皮选中", "白板模式"].iter().enumerate() {
         let mut a = fresh();
         a.mode = column.min(2) as i32;
-        if column == 3 { a.toggle_whiteboard(); }
+        if column == 3 {
+            a.toggle_whiteboard();
+            a.tool_selector.advance_at(std::time::Instant::now() + std::time::Duration::from_millis(100));
+        }
         let x = 36.0 + column as f32 * 174.0;
         label(&mut selection, &fonts, title, x, 87.0, 20.0);
         for (row, button) in [Btn::Cursor, Btn::Pen, Btn::Eraser, Btn::Whiteboard].iter().enumerate() {
-            let r = ui::sidebar_buttons(&a, false).into_iter().find(|(b, _)| b == button).unwrap().1;
+            let Some((_, r)) = ui::sidebar_buttons(&a, false).into_iter().find(|(b, _)| b == button) else { continue };
             paste(&mut selection, &crop(&a, &fonts, None, r), x + 18.0, 108.0 + row as f32 * 70.0, 1.5);
         }
     }
     selection.save_png(out.join("classroom-selection.png")).unwrap();
+
+    let mut board_tools = Pixmap::new(600, 654).unwrap();
+    board_tools.fill(c(0xF2F4F6));
+    for (column, title) in ["普通白板", "编辑图形", "完成编辑"].iter().enumerate() {
+        let mut a = fresh();
+        a.toggle_whiteboard();
+        if column != 0 {
+            a.set_coord(app::ConicKind::Ellipse, app::ConicDirection::Horizontal);
+            if column == 2 {
+                a.coord.as_mut().unwrap().editing = false;
+                a.set_tool_mode(1);
+            }
+        }
+        a.drawing_tools.settle();
+        a.tool_selector.advance_at(std::time::Instant::now() + std::time::Duration::from_millis(100));
+        let rail = ui::sidebar_rect(&a, false);
+        let x = 100.0 + column as f32 * 200.0;
+        label(&mut board_tools, &fonts, title, x - 40.0, 38.0, 20.0);
+        let top = 60.0 + if a.cursor_available() { 0.0 } else { (a.sb_btn() + 6) as f32 };
+        paste(&mut board_tools, &crop(&a, &fonts, None, rail.with_paint_margin()),
+            x - rail.w as f32 / 2.0 - 2.0, top, 1.0);
+    }
+    board_tools.save_png(out.join("whiteboard-tools.png")).unwrap();
 
     let mut counters = Pixmap::new(840, 340).unwrap();
     counters.fill(c(0xE8EDE6));
@@ -285,6 +482,30 @@ fn main() {
         paste(&mut counters, &crop(&a, &fonts, None, r), x + 24.0, 110.0, 1.6);
     }
     counters.save_png(out.join("classroom-pages.png")).unwrap();
+
+    let mut steps = Pixmap::new(704, 380).unwrap();
+    steps.fill(c(0xE8EDE6));
+    let mut a = fresh();
+    a.configure_geometry(600, 720, 2.0);
+    set_presentation(&mut a, ui::PresentationAction::End);
+    a.wps_real_pos = 1;
+    a.wps_page_index = 1;
+    a.wps_page_total = 6;
+    for (column, first) in [true, false].into_iter().enumerate() {
+        let x = 42.0 + column as f32 * 350.0;
+        let title = if first { "放映起点" } else { "已播放一步动画" };
+        label(&mut steps, &fonts, title, x + 134.0 - fonts.text_width(title, 22.0) / 2.0, 42.0, 22.0);
+        a.wps_at_show_start = first;
+        for dark in [false, true] {
+            a.theme.preference = if dark { ui_theme::Preference::Dark } else { ui_theme::Preference::Light };
+            let rail = ui::sidebar_rect(&a, dark);
+            let key = |b| ui::control_rect(&a, ui::Control::Sidebar(b, dark)).unwrap();
+            let (prev, next) = (key(Btn::Prev), key(Btn::Next));
+            let r = R { x: rail.x, y: prev.y - 5, w: rail.w, h: next.y + next.h - prev.y + 10 };
+            paste(&mut steps, &crop(&a, &fonts, None, r), x + if dark { 156.0 } else { 0.0 }, 68.0, 1.0);
+        }
+    }
+    steps.save_png(out.join("classroom-previous-step.png")).unwrap();
 
     let mut transitions = Pixmap::new(1060, 950).unwrap();
     transitions.fill(c(0xE8EDE6));
