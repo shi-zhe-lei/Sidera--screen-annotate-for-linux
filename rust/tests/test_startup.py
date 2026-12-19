@@ -56,6 +56,10 @@ class WaylandRegistryStub:
             while not self.stopped.is_set():
                 try:
                     connection, _ = self.listener.accept()
+                    # This stub serves one registry client. After X11 fallback,
+                    # graphics drivers may probe WAYLAND_DISPLAY again. Refuse
+                    # those probes instead of queuing them with no reader.
+                    self.listener.close()
                     break
                 except socket.timeout:
                     continue
