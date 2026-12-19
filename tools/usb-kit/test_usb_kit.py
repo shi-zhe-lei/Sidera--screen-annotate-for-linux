@@ -43,6 +43,8 @@ class KitTests(unittest.TestCase):
         def capture(args, **kwargs):
             if args[:3] == ["dpkg-query", "-L", "sidera"]:
                 return str(self.original) + "\n"
+            if args[:2] == ["dpkg-query", "-W"] and args[-1] == "sidera":
+                return "install ok installed\t2.6.1"
             return original_capture(args, **kwargs)
         self.patch_capture = mock.patch.object(usb, "capture", side_effect=capture)
         self.patch_capture.start()
@@ -84,6 +86,107 @@ class KitTests(unittest.TestCase):
             self.assertTrue((self.home / (".local/share/applications/sidera-usb-" + suffix + ".desktop")).is_file())
         self.assertFalse((self.home / ".config/autostart/sidera.desktop").exists())
         self.assertTrue((self.manager.base / "backup-original/user-files/.config/sidera/config").exists())
+
+    def launcher(self, path, command, name="课堂批注"):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("[Desktop Entry]\nType=Application\nName={}\nIcon=my-icon\nExec={}\n".format(
+            name, command), encoding="utf-8")
+        path.chmod(0o750)
+        return path
+
+    def shortcut_report(self):
+        self.manager.finish()
+        return usb.load_json(self.manager.report / "report.json")["desktop_shortcuts"]
+
+    def test_install_reports_renamed_launcher_without_rewriting_it(self):
+        desktop = self.home / "我的 桌面"
+        (self.home / ".config/user-dirs.dirs").write_text('XDG_DESKTOP_DIR="$HOME/我的 桌面"\n')
+        path = self.launcher(desktop / "随手写.desktop", 'env SIDERA_BACKEND=x11 "{}" --toggle'.format(
+            self.original), "数学教具")
+        self.launcher(self.home / "Desktop/ignored.desktop", "sidera")
+        before = (path.read_bytes(), path.stat().st_mode, path.stat().st_mtime_ns)
+        self.install()
+        entries = self.shortcut_report()
+        self.assertEqual(entries, [{"file": path.name, "name": "数学教具", "target": "系统原版",
+                                    "version": "2.6.1", "note": ""}])
+        self.assertEqual(list(desktop.iterdir()), [path])
+        self.assertEqual((path.read_bytes(), path.stat().st_mode, path.stat().st_mtime_ns), before)
+        for filename in ("report.txt", "report.html", "run.log"):
+            text = (self.manager.report / filename).read_text()
+            self.assertIn("随手写.desktop", text)
+            self.assertIn("系统原版 2.6.1", text)
+            self.assertNotIn("--toggle", text)
+
+    def test_diagnose_checks_executable_not_name_icon_or_argument(self):
+        desktop = self.home / "桌面"
+        self.launcher(desktop / "sidera.desktop", "other-app /usr/bin/sidera", "Sidera")
+        self.launcher(desktop / "other.desktop", "sh -c 'sidera'")
+        self.launcher(desktop / "bad.desktop", '"unterminated')
+        (desktop / "damaged.desktop").write_bytes(b"\xff")
+        (desktop / "broken.desktop").symlink_to(self.root / "missing")
+        target = self.launcher(self.root / "real.desktop", "env SIDERA_BACKEND=gnome sidera %U")
+        link = desktop / "教学.desktop"
+        link.symlink_to(target)
+        with mock.patch.dict(os.environ, {"PATH": str(self.original.parent) + os.pathsep + os.environ["PATH"]}):
+            with mock.patch.object(self.manager, "run", side_effect=AssertionError("unexpected launch")):
+                entries = self.shortcut_report()
+        self.assertEqual([(e["file"], e["version"]) for e in entries], [(link.name, "2.6.1")])
+        self.assertTrue(link.is_symlink())
+
+    def test_managed_shortcuts_follow_committed_selection_and_restore(self):
+        state = self.install()
+        desktop = self.home / "Desktop"
+        desktop.mkdir()
+        for suffix, name in (("new", "批注"), ("original", "保留"), ("manager", "工具")):
+            source = self.home / (".local/share/applications/sidera-usb-" + suffix + ".desktop")
+            shutil.copy2(source, desktop / (name + ".desktop"))
+        fixed = self.manager.base / "versions" / state["current"] / "bin/sidera"
+        self.launcher(desktop / "固定.desktop", '"{}"'.format(fixed))
+        def versions():
+            return {e["file"]: e["version"] for e in self.shortcut_report()}
+        self.assertEqual(versions(), {"批注.desktop": state["version"], "保留.desktop": "2.6.1",
+                                      "固定.desktop": state["version"]})
+        self.manager.restore()
+        self.assertEqual(versions()["批注.desktop"], "2.6.1")
+        self.install([self.package("next", "/bin/false", version="3.1")])
+        self.assertEqual(versions(), {"批注.desktop": "3.1", "保留.desktop": "2.6.1",
+                                      "固定.desktop": state["version"]})
+        self.original.unlink()
+        original = next(e for e in self.shortcut_report() if e["file"] == "保留.desktop")
+        self.assertEqual((original["target"], original["version"]), ("原版备份", "2.6.1"))
+
+    def test_unknown_executables_never_inherit_installed_package_version(self):
+        other = self.root / "local/sidera"
+        other.parent.mkdir()
+        marker = self.root / "executed"
+        other.write_text('#!/bin/sh\ntouch "{}"\n'.format(marker))
+        other.chmod(0o700)
+        self.launcher(self.home / "Desktop/local.desktop", 'env PATH="{}" sidera'.format(other.parent))
+        self.launcher(self.home / "Desktop/missing.desktop", "/missing/sidera")
+        entries = self.shortcut_report()
+        self.assertEqual([e["version"] for e in entries], [None, None])
+        self.assertEqual(entries[1]["note"], "程序不可用")
+        self.assertFalse(marker.exists())
+
+    def test_disabled_desktop_does_not_scan_home_or_fallback(self):
+        self.launcher(self.home / "Desktop/unused.desktop", "sidera")
+        self.launcher(self.home / "private.desktop", "sidera")
+        (self.home / ".config/user-dirs.dirs").write_text('XDG_DESKTOP_DIR="$HOME/"\n')
+        self.assertEqual(self.shortcut_report(), [])
+
+    def test_unverified_classroom_binary_is_not_reported_as_installed_version(self):
+        state = self.install()
+        directory = self.manager.base / "versions" / state["current"]
+        command = '/usr/bin/python3 "{}" launch'.format(self.manager.base / "manager.py")
+        self.launcher(self.home / "Desktop/课堂.desktop", command)
+        (directory / "bin/sidera").write_bytes(b"changed")
+        entry, = self.shortcut_report()
+        self.assertIsNone(entry["version"])
+        self.assertEqual(entry["note"], "程序与安装记录不符")
+        (directory / "complete.json").write_text("[]")
+        entry, = self.shortcut_report()
+        self.assertIsNone(entry["version"])
+        self.assertEqual(entry["note"], "安装记录不完整")
 
     def test_corrupt_first_candidate_falls_back_to_verified_payload(self):
         bad = self.package("bad")

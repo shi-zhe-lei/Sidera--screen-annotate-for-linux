@@ -5,6 +5,7 @@ Installs verified program files side by side, never runs DEB maintainer scripts,
 never changes /usr or system libraries. Autostart changes are opt-in and journaled.
 """
 import argparse
+import configparser
 import datetime
 import fcntl
 from functools import cmp_to_key
@@ -16,6 +17,7 @@ import os
 from pathlib import Path, PurePosixPath
 import platform
 import re
+import shlex
 import shutil
 import struct
 import subprocess
@@ -25,7 +27,7 @@ import tempfile
 import time
 import uuid
 from xml.dom import minidom
-from usb_autostart import Autostart
+from usb_autostart import Autostart, desktop_fields
 
 KIT_ID = "sidera-school-usb-20261025-v2"
 ORIGINAL_BINARY = Path("/usr/bin/sidera")
@@ -121,6 +123,70 @@ def capture(args, timeout=15, env=None):
     if result.returncode:
         raise RuntimeError("命令未通过：{}\n{}".format(" ".join(map(str, args)), output[-6000:]))
     return output
+
+
+def desktop_dirs(home, config):
+    """Read XDG user directories without sourcing shell code or scanning HOME."""
+    try:
+        lines = (config / "user-dirs.dirs").read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        lines = []
+    for line in lines:
+        key, _, value = line.partition("=")
+        if key.strip() != "XDG_DESKTOP_DIR":
+            continue
+        directory, = shlex.split(value, comments=True)
+        directory = re.sub(r"^\$(?:HOME|\{HOME\})(?=/|$)", lambda _: str(home), directory)
+        path = Path(directory)
+        if not path.is_absolute():
+            return []
+        candidates = [path]
+        break
+    else:
+        candidates = [home / "Desktop", home / "桌面"]
+    return sorted({p.resolve() for p in candidates if p.is_dir()} - {home, Path("/")})
+
+
+def desktop_command(command):
+    """Only inspect the executable position, including Sidera's env wrappers."""
+    args = shlex.split(command)
+    search_path = os.environ.get("PATH", os.defpath)
+    if args and args[0] in ("env", "/usr/bin/env", "/bin/env"):
+        index = 2 if args[1:2] == ["--"] else 1
+        while index < len(args) and re.match(r"^[A-Za-z_][A-Za-z_0-9]*=", args[index]):
+            key, value = args[index].split("=", 1)
+            if key == "PATH":
+                search_path = value
+            index += 1
+        args = args[index:]
+    return args, search_path
+
+
+def system_version():
+    try:
+        status, version = capture(["dpkg-query", "-W", "-f=${Status}\t${Version}", "sidera"],
+                                  timeout=5).strip().split("\t")
+        if status.endswith(" ok installed"):
+            return version
+    except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired):
+        pass
+    return None
+
+
+def classroom_target(directory, kind):
+    binary = directory / "bin/sidera"
+    if not binary.is_file() or not os.access(binary, os.X_OK):
+        return kind, None, "程序不可用"
+    try:
+        record = load_json(directory / "complete.json")
+        version = record["entry"]["version"]
+        if binary.is_symlink() or digest(binary) != record["files"]["bin/sidera"]:
+            return kind, None, "程序与安装记录不符"
+        if isinstance(version, str):
+            return kind, version, ""
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return kind, None, "安装记录不完整"
 
 
 def unpack(stream, destination, deb=False):
@@ -232,6 +298,7 @@ class Manager:
         config = Path(os.environ.get("XDG_CONFIG_HOME", str(self.home / ".config"))) if home is None else self.home / ".config"
         if not config.is_absolute():
             config = self.home / ".config"
+        self.config = config
         self.autostart = Autostart(self.base, config, atomic, save_json, load_json, self.log)
         self.autostart.recover()
 
@@ -242,12 +309,81 @@ class Manager:
         with (self.report / "run.log").open("a", encoding="utf-8") as stream:
             stream.write(line + "\n")
 
+    def shortcut_target(self, command, state, installed_version):
+        args, search_path = desktop_command(command)
+        if not args:
+            return None
+        script = self.base / "manager.py"
+        if (len(args) == 3 and args[0] in ("python3", "/usr/bin/python3", "/bin/python3")
+                and args[1].replace("%%", "%") == str(script) and args[2] in ("launch", "original")):
+            if not script.is_file():
+                return "安装管理器", None, "入口已失效"
+            if args[2] == "launch" and state.get("mode") != "original" and state.get("current"):
+                return classroom_target(self.base / "versions" / state["current"], "课堂新版")
+            binary = Path(self.original.get("binary", str(ORIGINAL_BINARY)))
+            if not binary.is_file():
+                backup = self.base / "backup-original/system-files" / str(binary).lstrip("/")
+                if backup.is_file() and digest(backup) == self.original.get("sha256"):
+                    return "原版备份", self.original.get("version"), ""
+        elif args[0] == "sidera":
+            found = shutil.which("sidera", path=search_path)
+            if not found:
+                return "Sidera", None, "搜索路径中未找到程序"
+            binary = Path(found)
+        elif Path(args[0]).is_absolute() and Path(args[0]).name == "sidera":
+            binary = Path(args[0].replace("%%", "%"))
+        else:
+            return None
+        if not binary.is_file() or not os.access(binary, os.X_OK):
+            return "Sidera", None, "程序不可用"
+        binary = binary.resolve()
+        directory = binary.parent.parent
+        if binary.parent.name == "bin" and directory.parent == self.base / "versions":
+            return classroom_target(directory, "课堂版（直接启动）")
+        if binary == ORIGINAL_BINARY.resolve():
+            return "系统原版", installed_version, ""
+        return "其他 Sidera 程序", None, ""
+
+    def desktop_shortcuts(self, state):
+        entries = []
+        try:
+            directories = desktop_dirs(self.home, self.config)
+        except (OSError, ValueError, RuntimeError):
+            self.log("无法确定桌面目录，已跳过快捷方式检测。")
+            return entries
+        installed_version = system_version() if directories else None
+        for directory in directories:
+            for path in sorted(directory.glob("*.desktop")):
+                try:
+                    if not path.is_file() or not 0 < path.stat().st_size <= 256 * 1024:
+                        continue
+                    fields = desktop_fields(path.read_bytes())
+                    if fields.get("type") != "Application" or fields.get("hidden") == "true":
+                        continue
+                    target = self.shortcut_target(fields.get("exec", ""), state, installed_version)
+                except (OSError, ValueError, RuntimeError, configparser.Error):
+                    continue
+                if target is None:
+                    continue
+                kind, version, note = target
+                filename = os.fsencode(path.name).decode("utf-8", "replace")
+                name = fields.get("name[zh_cn]") or fields.get("name[zh]") or fields.get("name") or filename
+                entries.append({"file": filename, "name": name, "target": kind, "version": version, "note": note})
+                self.log("桌面快捷方式 {!r}（{!r}）→ {} {}".format(name, filename, kind, note or version or "版本未知"))
+        if not entries:
+            self.log("未识别到 Sidera 桌面快捷方式。")
+        return entries
+
     def finish(self):
         autostart_state = self.autostart.state()
         value = {"result": self.result, "system": self.system, "events": self.events,
                  "original": self.original, "state": load_json(self.base / "state.json"),
                  "autostart": {"phase": autostart_state.get("phase", "untouched"), "new_enabled": self.autostart.enabled()},
                  "desktop_test": "未自动验收；窗口、穿透、触摸、WPS 由用户测试"}
+        # Only install and diagnose examine the system. Resolve launchers after
+        # the installation has committed or rolled back its version selection.
+        if self.system:
+            value["desktop_shortcuts"] = self.desktop_shortcuts(value["state"])
         save_json(self.report / "report.json", value)
         body = "结果：{}\n\n{}\n\n系统：\n{}\n\n原版程序及原配置未被安装器覆盖。\n真实课堂功能仍需人工验收。\n".format(
             self.result, "\n".join(self.events), json.dumps(self.system, ensure_ascii=False, indent=2))
@@ -340,6 +476,7 @@ class Manager:
                         shutil.copy2(str(source), str(target), follow_symlinks=False)
             if binary.is_file():
                 record["sha256"] = digest(binary)
+                record["version"] = system_version()
             save_json(self.base / "original.json", record)
             self.original = record
             self.log("原版文件和相关配置已备份；备份校验通过。")
@@ -720,7 +857,7 @@ def main():
         action = args.action
         if action == "menu":
             print("\nSidera 学校安装工具\n原版保留 · 新版独立配置 · 失败可恢复\n")
-            print("1  离线安装 / 更新\n2  启动课堂新版\n3  启动原版\n4  切回原版（含恢复原自启）\n5  检测并导出报告\n6  启用 WPS 联动（可选；需先关闭 WPS）\n7  开机启动新版（接管旧版自启）\n8  关闭已接管的 Sidera 自启\n9  恢复原版自启动设置\n0  退出\n")
+            print("1  离线安装 / 更新\n2  启动课堂新版\n3  启动原版\n4  切回原版（含恢复原自启）\n5  检测环境和桌面快捷方式，导出报告\n6  启用 WPS 联动（可选；需先关闭 WPS）\n7  开机启动新版（接管旧版自启）\n8  关闭已接管的 Sidera 自启\n9  恢复原版自启动设置\n0  退出\n")
             choice = input("输入数字，按回车：").strip()
             action = {"1": "install", "2": "launch", "3": "original", "4": "restore", "5": "diagnose", "6": "wps", "7": "auto-new", "8": "auto-off", "9": "auto-original", "0": "exit"}.get(choice)
             if not action:
