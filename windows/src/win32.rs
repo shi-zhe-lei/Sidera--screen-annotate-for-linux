@@ -325,17 +325,21 @@ impl Win32Plat {
             let empty_region = CreateRectRgn(0, 0, 0, 0);
             SetWindowRgn(input, empty_region, 1);
 
-            // The GPU overlay is a separate, non-layered window. wgpu's DX12
-            // DirectComposition path needs WS_EX_NOREDIRECTIONBITMAP and cannot
-            // share the UpdateLayeredWindow surface used by the CPU fallback.
-            // Keep it hidden until the first successful GPU frame.
+            // The GPU overlay is a separate DirectComposition window. wgpu's
+            // DX12 path needs WS_EX_NOREDIRECTIONBITMAP and cannot share the
+            // UpdateLayeredWindow surface used by the CPU fallback. It is also
+            // layered and transparent so clicks outside the input window pass
+            // through to other processes; the swapchain supplies per-pixel
+            // alpha, while LWA_ALPHA below merely makes the layered window
+            // displayable. Keep it hidden until the first successful GPU frame.
             let gpu_ex = WS_EX_NOREDIRECTIONBITMAP
+                | WS_EX_LAYERED
                 | WS_EX_TRANSPARENT
                 | WS_EX_TOPMOST
                 | WS_EX_TOOLWINDOW
                 | WS_EX_NOACTIVATE;
             let gpu_title = wide("Sidera GPU");
-            let gpu = CreateWindowExW(
+            let mut gpu = CreateWindowExW(
                 gpu_ex,
                 class_name.as_ptr(),
                 gpu_title.as_ptr(),
@@ -351,6 +355,13 @@ impl Win32Plat {
             );
             if gpu.is_null() {
                 log::warn!("[GPU] CreateWindowExW(gpu) 失败，继续使用 CPU");
+            } else if SetLayeredWindowAttributes(gpu, 0, 255, LWA_ALPHA) == 0 {
+                // Without attributes a layered window is not displayed. Keep
+                // this visual-only window strictly optional and fall back to
+                // the CPU overlay if Windows rejects the layered setup.
+                log::warn!("[GPU] GPU 窗口设置分层属性失败，继续使用 CPU");
+                DestroyWindow(gpu);
+                gpu = null_mut();
             }
 
             let dpi = GetDpiForWindow(visual).max(96);
@@ -1552,7 +1563,11 @@ impl Backend for Win32Plat {
                 self.last_topmost.set(Instant::now());
             }
         }
-        if let Some(mut presenter) = self.gpu.borrow_mut().take() {
+        // End the RefCell borrow before the body. An `if let` scrutinee
+        // temporary lives through the body, which would make the successful
+        // path below borrow `self.gpu` a second time and panic.
+        let mut current = self.gpu.borrow_mut().take();
+        if let Some(mut presenter) = current.take() {
             presenter.set_board(self.board.borrow().clone());
             if presenter.flush() {
                 self.dirty.set(false);
