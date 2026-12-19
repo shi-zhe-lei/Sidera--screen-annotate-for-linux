@@ -89,6 +89,22 @@ fn push_bundled(out: &mut Vec<PathBuf>, dir: &Path) {
     }
 }
 
+/// Noto Sans CJK collections ship JP, KR, SC, TC and HK in that order.
+/// Opening face zero selects Japanese forms, particularly visible in “复”.
+pub(crate) fn load_face(path: &Path) -> Option<FontArc> {
+    let file = std::fs::File::open(path).ok()?;
+    if file.metadata().ok()?.len() > 64 * 1024 * 1024 { return None; }
+    // Keep the read-only mapping for the lifetime of ab_glyph's font handle.
+    let mmap = unsafe { memmap2::Mmap::map(&file) }.ok()?;
+    let data: &'static [u8] = &*Box::leak(Box::new(mmap));
+    if path.file_name()?.to_str().is_some_and(|name| name.starts_with("NotoSansCJK-") && name.ends_with(".ttc")) {
+        if let Ok(sc) = ab_glyph::FontRef::try_from_slice_and_index(data, 2) {
+            return Some(sc.into());
+        }
+    }
+    FontArc::try_from_slice(data).ok()
+}
+
 impl Fonts {
     pub fn load() -> Self {
         static FONTS: std::sync::OnceLock<Fonts> = std::sync::OnceLock::new();
@@ -137,15 +153,7 @@ impl Fonts {
         let mut covered = vec![false; samples.len()];
         for p in &files {
             if list.len() >= 8 || covered.iter().all(|found| *found) { break; }
-            // Bound malformed/oversized font files without an arbitrary first-40 cutoff.
-            if std::fs::metadata(p).map(|m| m.len() > 64 * 1024 * 1024).unwrap_or(true) { continue; }
-            // 字体要活到进程结束，直接泄漏一份只读映射：ab_glyph 需要 'static
-            // 切片，而 mmap 的字体是文件页，内存紧张时内核可以回收；整份读进
-            // Vec 则是永远压不掉的匿名内存。
-            let Ok(file) = std::fs::File::open(p) else { continue };
-            let Ok(mmap) = (unsafe { memmap2::Mmap::map(&file) }) else { continue };
-            let data: &'static [u8] = &*Box::leak(Box::new(mmap));
-            if let Ok(f) = FontArc::try_from_slice(data) {
+            if let Some(f) = load_face(p) {
                 let mut useful = list.is_empty();
                 for (index, ch) in samples.iter().enumerate() {
                     if !covered[index] && f.glyph_id(*ch).0 != 0 {
