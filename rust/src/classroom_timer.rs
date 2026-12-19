@@ -122,6 +122,26 @@ impl Timer {
     }
 }
 
+#[cfg(windows)]
+pub fn play_sound(cue: Option<SoundCue>) {
+    use windows_sys::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT};
+    let wav: &'static [u8] = match cue {
+        Some(SoundCue::Beep) => include_bytes!("../assets/sounds/beep.wav"),
+        Some(SoundCue::End) => include_bytes!("../assets/sounds/end.wav"),
+        None => return,
+    };
+    // The embedded slices live for the whole program, so asynchronous playback
+    // can safely read them directly as an in-memory WAV image.
+    unsafe {
+        PlaySoundW(
+            wav.as_ptr() as *const u16,
+            std::ptr::null_mut(),
+            SND_MEMORY | SND_ASYNC | SND_NODEFAULT,
+        );
+    }
+}
+
+#[cfg(not(windows))]
 pub fn play_sound(cue: Option<SoundCue>) {
     use std::io::Write;
     use std::path::Path;
