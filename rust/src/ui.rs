@@ -1636,13 +1636,24 @@ fn draw_sidebar_shell(app: &App, ctx: &mut Ctx, sb: R, held: bool) {
     }
     let cx = (sb.x + sb.w / 2) as f32;
     let grip = (app.sb_dot() as f32 * 0.32).round();
+    let grip_ink = if held {
+        c(p.on_accent)
+    } else if app.whiteboard {
+        // The GPU draws the board separately, so compute the translucent
+        // toolbar's colour over the board without sampling the UI layer.
+        let bg = app.whiteboard_bg_color().to_color_u8();
+        let bg = u32::from_be_bytes([0, bg.red(), bg.green(), bg.blue()]);
+        let rail = theme::mix(bg, shell, f32::from(app.sidebar_alpha) / 255.0);
+        if theme::contrast(p.muted, rail) < 4.5 { theme::on_color(c(rail)) } else { c(p.muted) }
+    } else {
+        c(p.muted)
+    };
     for y in [sb.y + 6, sb.y + sb.h - 5] {
         if held {
             let w = (app.sb_dot() + 6).clamp(20, sb.w - 6);
             ctx.fill_round(R { x: sb.x + (sb.w - w) / 2, y: y - 4, w, h: 8 }, 4.0, c(p.accent));
         }
-        ctx.stroke_line((cx - grip, y as f32), (cx + grip, y as f32),
-            c(if held { p.on_accent } else { p.muted }), 2.0);
+        ctx.stroke_line((cx - grip, y as f32), (cx + grip, y as f32), grip_ink, 2.0);
     }
 }
 
@@ -2337,6 +2348,36 @@ mod tests {
             }
         }
         app.press = None;
+    }
+
+    #[test]
+    fn whiteboard_grips_stay_visible_and_clear_of_buttons() {
+        let fonts = Fonts { list: Vec::new() };
+        let mut app = App::new(Pixmap::new(900, 720).unwrap(), 900, 720);
+        app.toggle_whiteboard();
+        app.drawing_tools.settle();
+        for preference in [theme::Preference::Light, theme::Preference::Dark] {
+            app.theme.preference = preference;
+            for bg in 0..crate::app::WHITEBOARD_COLORS.len() as i32 {
+                app.whiteboard_bg_index = bg;
+                for opacity in [30, crate::app::DEFAULT_SIDEBAR_ALPHA, 160, 255] {
+                    app.sidebar_alpha = opacity;
+                    for right in [false, true] {
+                        let sb = sidebar_rect(&app, right);
+                        let pm = render_region(&app, &fonts, None, sb.x, sb.y, sb.w, sb.h).unwrap();
+                        let rgb = |x: i32, y: i32| {
+                            let px = pm.pixel(x as u32, y as u32).unwrap();
+                            u32::from_be_bytes([0, px.red(), px.green(), px.blue()])
+                        };
+                        for y in [6, sb.h - 5] {
+                            let ratio = theme::contrast(rgb(sb.w / 2, y), rgb(sb.w / 4, y));
+                            assert!(ratio >= 3.0, "{preference:?} board={bg} alpha={opacity} right={right} y={y} contrast={ratio}");
+                            assert!(control_at(&app, sb.x + sb.w / 2, sb.y + y).is_none());
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
