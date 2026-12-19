@@ -105,6 +105,14 @@ pub enum UndoEntry {
     Guide(Option<CoordGuide>),
 }
 
+// The presentation can advance while the board is open. Its return page
+// (saved_slide) need not be the one that owns these undo tiles.
+struct OverlayUndo {
+    slide: i32,
+    had_ink: bool,
+    entries: VecDeque<UndoEntry>,
+}
+
 // ---------------- 白板坐标系 / 圆锥曲线 ----------------
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConicKind { None, Ellipse, Hyperbola, Parabola }
@@ -328,6 +336,7 @@ pub struct App {
 
     // 撤回栈：每个条目只保存本次操作覆盖到的瓦片“原始像素”
     pub undo: VecDeque<UndoEntry>,
+    overlay_undo: Option<OverlayUndo>,
     // 手动清空前的整页快照（容量 1，压缩存储）
     pub clear_history: crate::clear_history::ClearHistory,
 
@@ -486,6 +495,7 @@ impl App {
             t_begin_role: 0,
             stroke_pts: Vec::new(),
             undo: VecDeque::new(),
+            overlay_undo: None,
             clear_history: crate::clear_history::ClearHistory::default(),
             canvas,
             screen_w,
@@ -505,6 +515,8 @@ impl App {
     }
     fn rebuild_canvas(&mut self) {
         self.canvas = fit_pixmap(&self.canvas, self.canvas_w(), self.canvas_h());
+        // Both histories use physical pixel coordinates from the old canvas.
+        self.overlay_undo = None;
         self.stroke_pts.clear();
         self.is_drawing = false;
         self.reset_palm_gesture();
@@ -789,6 +801,10 @@ impl App {
             }
         }
     }
+    pub fn can_undo(&self) -> bool {
+        self.floating.is_some() || !self.undo.is_empty()
+    }
+
     pub fn undo_last(&mut self) {
         self.invalidate_board_preview();
         if self.floating.is_some() {
@@ -1113,6 +1129,7 @@ impl App {
     pub fn clear_slide_pages(&mut self) {
         crate::wps::wps_log("[PAGE] clear_slide_pages");
         self.slide_cache.clear();
+        self.overlay_undo = None;
         self.saved_slide = 1;
         if self.whiteboard { return; }
         self.clear_history.clear();
@@ -1142,6 +1159,13 @@ impl App {
         self.reset_palm_gesture();
         if !self.whiteboard {
             self.save_current_page();
+            // Save after committing any floating selection, before load_page
+            // clears the active stack. The board starts with its own history.
+            self.overlay_undo = Some(OverlayUndo {
+                slide: self.current_slide,
+                had_ink: self.page_has_ink,
+                entries: std::mem::take(&mut self.undo),
+            });
             self.saved_slide = self.current_slide;
             self.saved_mode = self.mode;
             self.saved_drawing_tools = self.drawing_tools.expanded();
@@ -1176,6 +1200,15 @@ impl App {
         self.thumb_target_at = 0;
         self.wb_limit_msg_until = 0;
         self.load_page(self.current_slide);
+        if !self.whiteboard {
+            // A missing cached page must not receive partial tiles from its
+            // old image. A genuinely blank page can still undo an erasure.
+            if let Some(saved) = self.overlay_undo.take() {
+                if saved.slide == self.current_slide && saved.had_ink == self.page_has_ink {
+                    self.undo = saved.entries;
+                }
+            }
+        }
         if !self.whiteboard && self.mode == 0 && !self.collapsed {
             self.drawing_tools.request_page_update();
         }
@@ -1590,6 +1623,45 @@ mod whiteboard_tests {
     }
 
     #[test]
+    fn whiteboard_edits_never_replace_or_leak_into_overlay_undo() {
+        let mut app = app_with_ink();
+        let first = app.canvas.clone();
+        draw(&mut app, 35);
+        app.toggle_whiteboard();
+        assert!(!app.can_undo());
+        draw(&mut app, 45);
+        app.switch_page(2);
+        app.set_coord(ConicKind::Ellipse, ConicDirection::Horizontal);
+        draw(&mut app, 60);
+        assert!(app.can_undo());
+        app.toggle_whiteboard();
+        app.undo_last();
+        assert_eq!(app.canvas.data(), first.data());
+        app.undo_last();
+        assert!(!app.can_undo() && app.canvas.pixels().iter().all(|p| p.alpha() == 0));
+
+        app.toggle_whiteboard();
+        draw(&mut app, 45);
+        app.toggle_whiteboard();
+        assert!(!app.can_undo());
+    }
+
+    #[test]
+    fn whiteboard_drops_saved_undo_when_the_overlay_is_invalidated() {
+        let mut app = app_with_ink();
+        app.toggle_whiteboard();
+        app.set_scale(1.5);
+        app.toggle_whiteboard();
+        assert!(app.page_has_ink && !app.can_undo());
+
+        let mut app = app_with_ink();
+        app.toggle_whiteboard();
+        app.slide_cache.remove(&7);
+        app.toggle_whiteboard();
+        assert!(!app.page_has_ink && !app.can_undo());
+    }
+
+    #[test]
     fn cleared_whiteboard_page_stays_blank_and_other_pages_survive() {
         for clear in [App::clear_canvas, App::clear_current_strokes] {
             let mut app = app_with_ink();
@@ -1623,6 +1695,8 @@ mod whiteboard_tests {
         assert_eq!(app.current_slide, 3);
         assert_eq!(app.canvas.data(), board.as_slice());
         assert_eq!(app.undo.len(), 1);
+        app.toggle_whiteboard();
+        assert!(!app.can_undo());
     }
 
     #[test]
