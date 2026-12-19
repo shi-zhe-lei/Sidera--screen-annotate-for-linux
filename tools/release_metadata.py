@@ -34,7 +34,7 @@ def main():
     architecture = os.environ.get("DEB_ARCH", "arm64")
     machine = {"amd64": "Advanced Micro Devices X86-64", "arm64": "AArch64"}[architecture]
     legacy = re.fullmatch(r"v3\.0-Electro-testing-custom[0-9]{8}\.[0-9]+", tag)
-    current = re.fullmatch(r"v3\.2-Electro(-stable(-beta[0-9]+)?|\.rc(\.[0-9]+)?)", tag)
+    current = re.fullmatch(r"v3\.[23]-Electro(-alpha|-rc\.[0-9]+|-stable(\.[0-9]+)?(-beta[0-9]+)?|\.rc(\.[0-9]+)?)", tag)
     if not (legacy or current):
         raise ValueError("Invalid release tag")
     # 标签里用 '-beta', 包版本用 '~beta'（git 标签不能含 '~'）。

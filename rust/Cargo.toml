@@ -1,6 +1,6 @@
 [package]
 name = "sidera"
-version = "3.3.0-Electro-stable"
+version = "3.3.0-Electro-stable.1"
 edition = "2021"
 description = "Sidera - screen annotation overlay (Rust, X11, layer-shell and GNOME Wayland)"
 license = "GPL-3.0-only"

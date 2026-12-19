@@ -11,9 +11,9 @@
 #
 # 产物：
 #   target/container-amd64/release/sidera（低 glibc 二进制）
-#   <repo>/rust/dist/sidera_3.3-Electro-stable_amd64.deb
-#   rust/dist/sidera-3.3-Electro.stable.x86_64.rpm
-#   rust/dist/sidera-3.3_electro_stable-1-x86_64.pkg.tar.zst
+#   <repo>/rust/dist/sidera_3.3-Electro-stable.1_amd64.deb
+#   rust/dist/sidera-3.3-Electro.stable.1.x86_64.rpm
+#   rust/dist/sidera-3.3_electro_stable.1-1-x86_64.pkg.tar.zst
 # ============================================================
 set -e
 
@@ -78,9 +78,9 @@ if [ "$NO_PKG" -eq 0 ]; then
 
   echo ""
   echo "========== 产物 =========="
-  for f in "dist/sidera_3.3-Electro-stable_amd64.deb" \
-           dist/sidera-3.3-Electro.stable.x86_64.rpm \
-           dist/sidera-3.3_electro_stable-1-x86_64.pkg.tar.zst; do
+  for f in "dist/sidera_3.3-Electro-stable.1_amd64.deb" \
+           dist/sidera-3.3-Electro.stable.1.x86_64.rpm \
+           dist/sidera-3.3_electro_stable.1-1-x86_64.pkg.tar.zst; do
     [ -f "$f" ] && ls -lh "$f"
   done
 else

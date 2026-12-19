@@ -1,7 +1,7 @@
 Name:           sidera
 Version:        3.3
 # RPM 的 Version/Release 字段用 '-' 分隔，故用 '.' 表示版本里的 '-'。
-Release:        Electro.stable
+Release:        Electro.stable.1
 Summary:        Linux 屏幕批注与教学演示工具（Rust，X11/Wayland，WPS 联动）
 
 License:        GPL-3.0-only
@@ -75,6 +75,9 @@ fi
 udevadm control --reload-rules 2>/dev/null || :
 
 %changelog
+* Sat Dec 19 2026 Carl_Jin <user@localhost> - 3.3-5
+- 3.3-Electro-stable.1：合并课堂计时器，修复 Wayland 触控/GPU/WPS 前台与 4K 回归。
+
 * Sat Dec 12 2026 Carl_Jin <user@localhost> - 3.3-4
 - 3.3-Electro-stable：新增 Sapientia 白板窗口类避让，版本转为稳定版。
 

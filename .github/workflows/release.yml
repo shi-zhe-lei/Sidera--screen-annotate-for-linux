@@ -9,7 +9,7 @@ on:
       release_tag:
         description: Existing release tag
         required: true
-        default: v3.3-Electro-stable
+        default: v3.3-Electro-stable.1
         type: string
 
 permissions:
@@ -50,7 +50,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          [[ "$RELEASE_TAG" =~ ^v3\.3-Electro(-alpha|-rc\.[0-9]+|-stable(-beta[0-9]+)?|\.rc(\.[0-9]+)?)$ ]]
+          [[ "$RELEASE_TAG" =~ ^v3\.3-Electro(-alpha|-rc\.[0-9]+|-stable(\.[0-9]+)?(-beta[0-9]+)?|\.rc(\.[0-9]+)?)$ ]]
           test "$(uname -m)" = "$EXPECTED_MACHINE"
           test "$(dpkg --print-architecture)" = "$DEB_ARCH"
           version="${RELEASE_TAG#v}"

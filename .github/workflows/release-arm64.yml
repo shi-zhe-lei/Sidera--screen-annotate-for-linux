@@ -7,7 +7,7 @@ on:
       release_tag:
         description: Existing Sidera release tag
         required: true
-        default: v3.3-Electro-stable
+        default: v3.3-Electro-stable.1
         type: string
       runner_image:
         description: Native ARM64 build system (also determines the library baseline)
@@ -43,7 +43,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          [[ "$RELEASE_TAG" =~ ^v3\.3-Electro(-alpha|-rc\.[0-9]+|-stable(-beta[0-9]+)?|\.rc(\.[0-9]+)?)$ ]]
+          [[ "$RELEASE_TAG" =~ ^v3\.3-Electro(-alpha|-rc\.[0-9]+|-stable(\.[0-9]+)?(-beta[0-9]+)?|\.rc(\.[0-9]+)?)$ ]]
           test "$(uname -m)" = aarch64
           test "$(dpkg --print-architecture)" = arm64
           version="${RELEASE_TAG#v}"

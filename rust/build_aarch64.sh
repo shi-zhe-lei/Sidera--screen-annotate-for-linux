@@ -19,9 +19,9 @@
 #
 # 产物：
 #   target/container-aarch64/release/sidera
-#   <repo>/rust/dist/sidera_3.3-Electro-stable_arm64.deb
-#   rust/dist/sidera-3.3-Electro.stable.aarch64.rpm
-#   rust/dist/sidera-3.3_electro_stable-1-aarch64.pkg.tar.zst
+#   <repo>/rust/dist/sidera_3.3-Electro-stable.1_arm64.deb
+#   rust/dist/sidera-3.3-Electro.stable.1.aarch64.rpm
+#   rust/dist/sidera-3.3_electro_stable.1-1-aarch64.pkg.tar.zst
 #
 # 注意：本脚本会先交叉编译再打包。只跑 build_deb.sh / build_rpm.sh /
 #       build_arch.sh 不会重新编译，只会把 target/container-aarch64 里的
@@ -106,9 +106,9 @@ if [ "$NO_PKG" -eq 0 ]; then
 
   echo ""
   echo "========== 产物 =========="
-  for f in "dist/sidera_3.3-Electro-stable_arm64.deb" \
-           dist/sidera-3.3-Electro.stable.aarch64.rpm \
-           dist/sidera-3.3_electro_stable-1-aarch64.pkg.tar.zst; do
+  for f in "dist/sidera_3.3-Electro-stable.1_arm64.deb" \
+           dist/sidera-3.3-Electro.stable.1.aarch64.rpm \
+           dist/sidera-3.3_electro_stable.1-1-aarch64.pkg.tar.zst; do
     [ -f "$f" ] && ls -lh "$f"
   done
 else
