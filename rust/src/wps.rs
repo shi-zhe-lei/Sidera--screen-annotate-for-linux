@@ -58,6 +58,7 @@ pub enum WpsEvent {
 #[derive(Default)]
 struct SourceState {
     pos: i32,
+    click: Option<u32>,
     seen: i64,
     /// A window that contradicted the active presentation is ignored until it
     /// emits a slide-change event (proof that it is the window being presented).
@@ -808,6 +809,9 @@ fn handle_line(shared: &Arc<Mutex<WpsShared>>, raw: &str) {
         // Keep the latest reported position, including -1: staleness checks must
         // distinguish "still presenting" from "still polling but already ended".
         source.pos = pos;
+        // Unlike page numbers, zero is meaningful here. Missing or negative
+        // click indices mean that this add-in cannot confirm the first step.
+        source.click = extract_str(line, "click=").and_then(|v| v.parse().ok());
         if slide_event && pos > 0 { source.passive = false; }
     }
     if pos > 0 {
@@ -1356,6 +1360,15 @@ impl WpsBridge {
         self.position().is_some()
     }
 
+    /// Read only the presenting window. Animation steps never emit page events.
+    pub(crate) fn at_show_start(&self) -> bool {
+        let s = self.shared.lock().unwrap();
+        let now = now_ms();
+        s.connected && now - s.last_seen <= 3000 && !s.whiteboard && s.real_pos == 1
+            && s.sources.get(&s.primary).is_some_and(|source|
+                source.pos == 1 && source.click == Some(0) && now - source.seen <= 6000)
+    }
+
     pub fn position(&self) -> Option<i32> {
         let s = self.shared.lock().unwrap();
         (s.connected && now_ms() - s.last_seen <= 3000 && s.real_pos > 0 && !s.whiteboard).then_some(s.real_pos)
@@ -1519,6 +1532,91 @@ impl WpsBridge {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn show_start_uses_the_active_windows_step_even_without_page_counters() {
+        let bridge = WpsBridge::from_listener(TcpListener::bind(("127.0.0.1", 0)).unwrap());
+        for full in [true, false] {
+            bridge.set_test_mode(full);
+            {
+                let mut s = bridge.shared.lock().unwrap();
+                s.connected = true;
+                s.last_seen = now_ms();
+            }
+            handle_line(&bridge.shared, "EVENT SlideShowBegin pos=1 click=0 page=8 total=20 sid=show");
+            assert!(bridge.at_show_start());
+            handle_line(&bridge.shared, "EVENT SlideShowState pos=1 click=2 sid=duplicate");
+            assert!(bridge.at_show_start());
+            for click in ["click=1", "click=-1", "click=invalid", ""] {
+                handle_line(&bridge.shared, &format!("EVENT SlideShowState pos=1 {click} sid=show"));
+                assert!(!bridge.at_show_start());
+            }
+            handle_line(&bridge.shared, "EVENT SlideShowState pos=1 click=0 sid=show");
+            assert!(bridge.at_show_start());
+            assert!(matches!(bridge.take_events().as_slice(), [WpsEvent::SlideshowBegin(1)]));
+            bridge.shared.lock().unwrap().last_seen -= 4000;
+            assert!(!bridge.at_show_start());
+            bridge.shared.lock().unwrap().last_seen = now_ms();
+            handle_line(&bridge.shared, "EVENT SlideShowNextSlide pos=2 click=0 page=1 total=20 sid=show");
+            assert!(!bridge.at_show_start());
+            handle_line(&bridge.shared, "EVENT SlideShowEnd pos=-1 click=-1 sid=show");
+            assert!(!bridge.at_show_start());
+            bridge.take_events();
+        }
+    }
+
+    #[test]
+    fn first_step_disables_only_prev_and_does_not_move_ink_or_send_a_command() {
+        use crate::{app::App, ui::{self, Btn, Control::Sidebar}, Ip, Timers, WpsUpdate};
+        let (rt, mut app, keys) = crate::navigation_tests::fixture(true);
+        app.configure_geometry(900, 720, 1.0);
+        let bridge = WpsBridge::from_listener(TcpListener::bind(("127.0.0.1", 0)).unwrap());
+        let mut ip = Ip::default();
+        let mut timers = Timers::new();
+        let mut report = |app: &mut App, ip: &mut Ip, click| {
+            let mut state = bridge.shared.lock().unwrap();
+            state.connected = true;
+            state.last_seen = now_ms();
+            drop(state);
+            handle_line(&bridge.shared, &format!("EVENT SlideShowState pos=1 click={click} page=1 total=6"));
+            let update = WpsUpdate { connected: true, events: bridge.take_events() };
+            crate::tick_shared(&rt, app, ip, Some(&bridge), &update, &mut timers, false);
+        };
+        report(&mut app, &mut ip, 0);
+        crate::paint::stroke_tapered(&mut app, (400, 200), (500, 200), 5, 5);
+        let ink = app.canvas.clone();
+        for right in [false, true] {
+            let prev = Sidebar(Btn::Prev, right);
+            let r = ui::control_rect(&app, prev).unwrap();
+            let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
+            assert_eq!(ui::control_at(&app, x, y), Some(prev));
+            assert!(!ui::control_enabled(&app, prev));
+            assert!(ui::control_enabled(&app, Sidebar(Btn::Next, right)));
+            crate::on_press(&rt, &mut app, &mut ip, Some(&bridge), x, y, 1);
+            assert!(ip.pending_ui.is_none() && !ip.dragging);
+            crate::on_release(&rt, &mut app, &mut ip, Some(&bridge), x, y, 1);
+        }
+        assert!(bridge.shared.lock().unwrap().queue.is_empty());
+        report(&mut app, &mut ip, 1);
+        let prev = Sidebar(Btn::Prev, false);
+        assert!(ui::control_enabled(&app, prev));
+        let r = ui::control_rect(&app, prev).unwrap();
+        let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
+        crate::on_press(&rt, &mut app, &mut ip, Some(&bridge), x, y, 1);
+        assert_eq!(ip.pending_ui, Some(prev));
+        handle_line(&bridge.shared, "EVENT SlideShowState pos=1 click=0 page=1 total=6");
+        crate::on_release(&rt, &mut app, &mut ip, Some(&bridge), x, y, 1);
+        assert!(bridge.shared.lock().unwrap().queue.is_empty());
+        report(&mut app, &mut ip, 1);
+        crate::handle_btn(&rt, &mut app, Some(&bridge), Btn::Prev, true);
+        assert_eq!(bridge.shared.lock().unwrap().queue.pop_front().unwrap().2, "PREV");
+        report(&mut app, &mut ip, 0);
+        assert!(!ui::control_enabled(&app, prev));
+        assert!(app.canvas.data() == ink.data() && app.current_slide == 1);
+        assert_eq!(keys.get(), 0);
+        app.toggle_whiteboard();
+        assert!(ui::control_enabled(&app, prev));
+    }
 
     #[test]
     fn toolbar_origin_is_scoped_to_the_reported_position() {

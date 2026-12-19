@@ -193,6 +193,7 @@ pub fn control_enabled(app: &App, control: Control) -> bool {
         return (delta < 0 && l.page > 0) || (delta > 0 && l.page + 1 < l.pages);
     }
     if matches!(control, Control::PageCount(_)) { return app.page_picker_context().is_some(); }
+    if matches!(control, Control::Sidebar(Btn::Prev, _)) { return app.whiteboard || !app.wps_at_show_start; }
     if matches!(control, Control::Sidebar(Btn::Restore, _)) { return app.can_restore_cleared(); }
     if matches!(control, Control::Sidebar(Btn::ClassroomTimer, _)) { return app.classroom_timer_enabled; }
     if matches!(control, Control::Timer(
@@ -1864,6 +1865,10 @@ fn draw_btn(app: &App, fonts: &Fonts, ctx: &mut Ctx, k: Btn, right: bool, r: R) 
     }
     let control = Control::Sidebar(k, right);
     let ink = match k {
+        Btn::Prev if !control_enabled(app, control) => {
+            surface(ctx, r, radius, c(palette.disabled_surface), c(palette.disabled_border));
+            c(palette.disabled_ink)
+        }
         Btn::Exit => {
             let bg = app.whiteboard_bg_color();
             button_surface(app, ctx, control, r, radius, bg, c(palette.control_border()));

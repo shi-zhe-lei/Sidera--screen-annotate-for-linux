@@ -2206,6 +2206,8 @@ pub fn clear_drawing(rt: &Rt, app: &mut App) {
 
 pub fn handle_btn(rt: &Rt, app: &mut App, wps: Option<&WpsBridge>, k: Btn, right: bool) {
     if !ui::control_enabled(app, ui::Control::Sidebar(k, right)) { return; }
+    // The final step back can arrive between a press and the next UI frame.
+    if k == Btn::Prev && !app.whiteboard && app.wps_debug && wps.is_some_and(WpsBridge::at_show_start) { return; }
     match k {
         Btn::Collapse => toggle_collapse(rt, app),
         Btn::Cursor => switch_to_cursor(rt, app),
@@ -3381,6 +3383,13 @@ pub fn tick_shared(rt: &Rt, app: &mut App, ip: &mut Ip,
     }
 
     let linked_show = app.wps_debug && wps_visible && wps_bridge.is_some_and(|w| w.showing());
+    let at_start = linked_show && !app.whiteboard && wps_bridge.is_some_and(WpsBridge::at_show_start);
+    if app.wps_at_show_start != at_start {
+        app.wps_at_show_start = at_start;
+        if !app.collapsed && !ui::sidebar_animating(app) {
+            for right in [false, true] { rt.redraw_control(app, ui::Control::Sidebar(Btn::Prev, right)); }
+        }
+    }
     // Reconnecting to the same reported slide need not emit a new WPS event.
     // Reconcile the locally estimated page without filing its ink under an old page.
     if app.wps_debug && wps_visible && !app.whiteboard {
