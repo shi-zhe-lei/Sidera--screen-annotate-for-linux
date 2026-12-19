@@ -6,7 +6,7 @@ labels: ""
 assignees: ""
 ---
 
-安全问题请按[安全政策](https://github.com/offduckling4825/Sidera--screen-annotate-for-linux/blob/main/SECURITY.md)私密报告。提交前可先查阅[已知问题](https://github.com/offduckling4825/Sidera--screen-annotate-for-linux/blob/main/docs/ISSUES.md)。
+安全问题请按[安全政策](https://github.com/offduckling4825/Sidera-annotation/blob/main/SECURITY.md)私密报告。提交前可先查阅[已知问题](https://github.com/offduckling4825/Sidera-annotation/blob/main/docs/ISSUES.md)。
 
 ### 现象与预期
 
@@ -26,8 +26,10 @@ assignees: ""
 - 操作系统、版本、CPU 架构
 - Linux 桌面与会话、启动入口和实际后端，或 Windows 版本
 - 显示器数量、缩放、鼠标或触摸设备
+- 工具栏或笔迹异常时，注明当前工具、是否在白板、主题和板色，以及离开白板前后的操作
+- 安装或快捷方式异常时，注明新装或升级、桌面和应用菜单各显示几个入口。提供启动命令前请隐去个人路径
 - WPS 版本、联动状态、是否在放映、是否开了多个窗口
-- 涉及翻页时的页码顺序、「设置 → 常规 → 页面预览缓存」开关状态与前后缓存页数
+- 涉及翻页时的操作方式、页码顺序、页内动画已播放的步数、「设置 → 常规 → 页面预览缓存」开关状态与前后缓存页数
 - 涉及显示异常时的显卡、驱动、渲染后端及「渲染兼容模式」开启并重启星罗后的复测结果（如有）
 
 ### 脱敏截图或日志

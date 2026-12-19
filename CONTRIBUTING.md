@@ -4,8 +4,8 @@
 
 ## 在哪里贡献
 
-- 使用 [Sidera Issues](https://github.com/offduckling4825/Sidera--screen-annotate-for-linux/issues) 反馈故障或建议。涉及权限、漏洞或敏感数据时，请按[安全政策](SECURITY.md)私密报告。
-- 从 `main` 创建范围明确的短分支，向 [Sidera 项目](https://github.com/offduckling4825/Sidera--screen-annotate-for-linux)的 `main` 提交 PR。分支命名与合并方式见[协作约定](AGENTS.md)。
+- 使用 [Sidera Issues](https://github.com/offduckling4825/Sidera-annotation/issues) 反馈故障或建议。涉及权限、漏洞或敏感数据时，请按[安全政策](SECURITY.md)私密报告。
+- 从 `main` 创建范围明确的短分支，向 [Sidera 项目](https://github.com/offduckling4825/Sidera-annotation)的 `main` 提交 PR。分支命名与合并方式见[协作约定](AGENTS.md)。
 - 改动平台相关代码时，注明影响哪些实现。共享核心通过测试后，仍需区分 X11、Wayland、Windows 与旧 C++ 版的实际表现。
 
 ## 有用的问题反馈
@@ -24,8 +24,8 @@ Debian 系统可用 `dpkg-query -W sidera` 核对安装版本，`dpkg --print-ar
 在 Linux 上准备 Git、Rustup、C 编译工具和各测试所需的依赖。[工具链文件](rust/rust-toolchain.toml)指定 Rust 1.93.1。以下命令从项目仓库获取源码，命令结束后仍在仓库根目录。
 
 ```sh
-git clone https://github.com/offduckling4825/Sidera--screen-annotate-for-linux.git
-cd Sidera--screen-annotate-for-linux
+git clone https://github.com/offduckling4825/Sidera-annotation.git
+cd Sidera-annotation
 (cd rust && cargo build --release --locked)
 (cd rust && cargo test --locked)
 ```
@@ -45,6 +45,7 @@ cd Sidera--screen-annotate-for-linux
 | WPS 加载项 | `python3 wps-addin/tests/test_install.py` 和 `node --test wps-addin/tests/bridge.test.cjs wps-addin/tests/state-sync.test.cjs` |
 | GNOME 扩展 | `node --test compat/gnome-extension/tests/*.test.mjs`，再核对目标 Shell 版本 |
 | C++ 旧版 | `make -C cpp test` 和 `python3 cpp/tests/test_core_state.py` |
+| 旧版 U 盘工具 | `python3 tools/usb-kit/test_usb_kit.py`，核对保留原版和恢复流程 |
 | DEB 打包 | `python3 rust/tests/test_build_deb.py`，再核对实际产物 |
 
 ### 打包与系统兼容性
@@ -69,7 +70,7 @@ cd Sidera--screen-annotate-for-linux
 
 ## 提交约定
 
-按[协作约定](AGENTS.md)使用 Conventional Commits。标题概括改动，空一行后用中文正文说明改动和原因。每个提交只解决一件事，保留作者署名与适用许可。请勿提交构建产物、系统镜像、个人配置、原始日志或密钥。
+按[协作约定](AGENTS.md)使用 Conventional Commits。标题概括改动，空一行后按改动原因、主要改动、验证结果分段写中文正文。涉及迁移、风险或尚未验证的环境时单独说明。每个提交只解决一件事，保留作者署名与适用许可。请勿提交构建产物、系统镜像、个人配置、原始日志或密钥。
 
 参照 [PR 模板](.github/pull_request_template.md)用 Markdown 分节写明动机、行为变化、验证结果与平台影响。列出实际运行的命令、测试环境和结果，注明尚未验证的场景。界面改动附渲染图或核对说明。修改设置格式、加载项或扩展时，补充升级与恢复方法。[常规 CI](.github/workflows/ci.yml)在推送到 `main` 和向 `main` 提交 PR 时触发。通过检查后再合并。
 
@@ -78,6 +79,6 @@ cd Sidera--screen-annotate-for-linux
 [双架构工作流](.github/workflows/release.yml)监听 `v3.3-Electro*` 标签，也可手动指定已有标签。[ARM64 补包工作流](.github/workflows/release-arm64.yml)由维护者手动触发。工作流构建的 DEB 和报告需单独核对后发布。
 
 > [!WARNING]
-> 当前[元数据脚本](tools/release_metadata.py)仍会拒绝 3.3 标签。两个工作流在宿主设置的 `SIDERA_VERSION` 没有显式传入打包容器，重建旧标签时尤其要核对包内版本。重新构建前请核对[问题 S27](docs/ISSUES.md#s27--ci文档与元数据)及[复核步骤](docs/releases/ARM64.md)。
+> [元数据脚本](tools/release_metadata.py)已接受 3.3 系列标签。两个工作流在宿主设置的 `SIDERA_VERSION` 没有显式传入打包容器，重建旧标签时需核对包内版本。详见[问题 S27](docs/ISSUES.md#s27--ci文档与元数据)和[复核步骤](docs/releases/ARM64.md)。
 
 发布前比对标签、源码提交、实际包内程序、包版本、架构、系统库要求、扩展和加载项。逐项核对源码入口、适用许可、测试报告及下载文件的 SHA-256。候选版应明确标出适用范围和待验证平台，保留已发布标签的原有指向。

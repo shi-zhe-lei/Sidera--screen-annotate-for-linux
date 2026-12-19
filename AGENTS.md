@@ -17,14 +17,14 @@
 
 ## PR 要求
 
-- 标题使用 Conventional Commits 前缀；描述写清动机、改动、验证和影响面（X11 / Wayland / Windows / 打包）。
+- 标题使用 Conventional Commits 前缀。按 [PR 模板](.github/pull_request_template.md)用中文 Markdown 写明动机、分组改动、验证和影响面，区分本地检查、CI 结果与待实机验证的场景。
 - 必须等 CI 全绿再合并；界面改动附渲染截图或说明。
 - 单人维护时 GitHub 不允许自我批准，评审以 CI 和 PR 模板里的自查清单为准。
 
 ## 提交
 
 - 使用 Conventional Commits：`feat`、`fix`、`perf`、`refactor`、`docs`、`chore`、`build`、`release`。
-- 每次提交都写标题和正文。标题概括改动，空一行后用中文简述改了什么、为什么改。一个提交只做一件事，不混入无关格式化、版本号或打包产物。
+- 标题用一行概括改动，空一行后按改动原因、主要改动、验证结果分段写中文正文。列出实际检查与结果，说明未验证的范围和原因。涉及兼容性、迁移或风险时另列。一个提交只做一件事，不混入无关格式化、版本号或打包产物。
 - 版本号只在发布 PR 中统一修改（Cargo、打包脚本、README、CI、CHANGELOG 保持一致）。
 
 ## 教室触屏界面
