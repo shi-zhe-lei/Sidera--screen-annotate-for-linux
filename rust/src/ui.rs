@@ -927,6 +927,7 @@ mod whiteboard_preview;
 pub use whiteboard::{direction_menu_rect, selection_bar_rect, whiteboard_bar_rect,
     whiteboard_edit_bar_rect, whiteboard_hit, whiteboard_ui_contains};
 use whiteboard::draw_whiteboard_controls;
+pub(crate) use whiteboard::symbol as whiteboard_symbol;
 pub(crate) fn whiteboard_fraction_at(app: &App, p: crate::conic::Parameter, x: i32) -> f32 {
     whiteboard::fraction_at(app, p, x)
 }

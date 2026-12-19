@@ -255,7 +255,7 @@ fn run_application() -> Result<(), Box<dyn std::error::Error>> {
     system_theme::start();
     tray::start();
     let fonts = Fonts::load();
-    let icon_big = load_icon(84);
+    let icon_big = load_icon(splash_paint::ICON_PIXELS);
     let icon = load_icon(44);
     if icon.is_some() {
         log::info!("[INFO] 已加载软件图标");

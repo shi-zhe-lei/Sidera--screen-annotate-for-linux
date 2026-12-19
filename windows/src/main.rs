@@ -181,7 +181,7 @@ fn run() -> Result<(), String> {
         backend: plat,
         fonts,
         icon: sidera_core::ui_icons::app_icon(44),
-        icon_big: sidera_core::ui_icons::app_icon(84),
+        icon_big: sidera_core::ui_icons::app_icon(sidera_core::splash_paint::ICON_PIXELS),
         batching: Cell::new(false),
         dirty: RefCell::new(Vec::new()),
     };

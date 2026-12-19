@@ -227,7 +227,7 @@ fn centered(ctx: &mut Ctx, fonts: &Fonts, r: R, label: &str, px: f32, ink: u32) 
     wb_label(ctx, fonts, r, label, px, c(ink));
 }
 
-fn symbol(ctx: &mut Ctx, tool: W, dir: Direction, x: f32, y: f32, size: f32, ink: u32) {
+pub(crate) fn symbol(ctx: &mut Ctx, tool: W, dir: Direction, x: f32, y: f32, size: f32, ink: u32) {
     // Curves are drawn from the same orientation convention as the canvas.
     let angle = match dir { Direction::Vertical | Direction::Right => 90.0,
         Direction::Down => 180.0, Direction::Left => -90.0, _ => 0.0 };

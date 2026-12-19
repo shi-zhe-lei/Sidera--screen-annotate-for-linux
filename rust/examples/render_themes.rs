@@ -84,7 +84,7 @@ fn main() {
         icon
     });
     let icon = resize_icon(44);
-    let intro_icon = resize_icon(84);
+    let intro_icon = resize_icon(splash_paint::ICON_PIXELS);
 
     if std::env::args().nth(2).as_deref() == Some("--compact") {
         for preference in [Preference::Light, Preference::Dark] {

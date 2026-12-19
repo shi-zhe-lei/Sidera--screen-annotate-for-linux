@@ -123,7 +123,7 @@ fn main() {
         fonts.list.insert(0, ab_glyph::FontArc::try_from_vec(data).expect("load preview font"));
     }
     let icon = icon(44);
-    let intro_icon = self::icon(84);
+    let intro_icon = self::icon(splash_paint::ICON_PIXELS);
     let mut startup_states = Pixmap::new(1200, 800).unwrap();
     startup_states.fill(c(0xE8EDE6));
     for (index, (caption, ms, state)) in [("显示环境", 180, launch::LinkState::Preparing),
@@ -137,7 +137,14 @@ fn main() {
         let (x, y) = (20.0 + (index % 2) as f32 * 600.0, 48.0 + (index / 2) as f32 * 396.0);
         label(&mut startup_states, &fonts, caption, x + 6.0, y - 16.0, 20.0);
         paste(&mut startup_states, &card, x, y, 1.0);
-        if state == launch::LinkState::Waiting { card.save_png(out.join("classroom-startup.png")).unwrap(); }
+        if state == launch::LinkState::Waiting {
+            card.save_png(out.join("classroom-startup.png")).unwrap();
+            for (name, palette) in [("startup-light.png", ui_theme::LIGHT), ("startup-dark.png", ui_theme::DARK)] {
+                splash_paint::draw(&fonts, intro_icon.as_ref(), &intro,
+                    2 * launch::CARD_WIDTH as u32, 2 * launch::CARD_HEIGHT as u32, palette)
+                    .save_png(out.join(name)).unwrap();
+            }
+        }
     }
     startup_states.save_png(out.join("classroom-startup-states.png")).unwrap();
     let compact = || {
@@ -371,12 +378,11 @@ fn main() {
     paste(&mut board, &crop(&a, &fonts, icon.as_ref(), ui::settings_rect(&a)), 908.0, 174.0, 1.0);
     a.set_scale(1.5);
     crop(&a, &fonts, icon.as_ref(), ui::settings_rect(&a)).save_png(out.join("classroom-settings.png")).unwrap();
-    let large_icon = self::icon(84);
     let start = std::time::Instant::now();
     let mut intro = launch::Launch::begin("GNOME 原生 Wayland · 1280 × 900".into(), true, true, start);
     intro.report_link(launch::LinkState::Waiting, start);
     intro.advance_at(start + std::time::Duration::from_millis(810));
-    paste(&mut board, &splash_paint::draw(&fonts, large_icon.as_ref(), &intro, launch::CARD_WIDTH as u32,
+    paste(&mut board, &splash_paint::draw(&fonts, intro_icon.as_ref(), &intro, launch::CARD_WIDTH as u32,
         launch::CARD_HEIGHT as u32, ui_theme::LIGHT), 990.0, 882.0, 0.46);
     board.save_png(out.join("classroom-overview.png")).unwrap();
 
