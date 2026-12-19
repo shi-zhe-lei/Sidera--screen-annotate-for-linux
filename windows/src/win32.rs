@@ -15,6 +15,10 @@ use std::time::{Duration, Instant};
 
 use sidera_core::app::App;
 use sidera_core::backend::{Backend, IRect, Key};
+use sidera_core::cursor::ToolCursor;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    CreateIconIndirect, DestroyCursor, HCURSOR, ICONINFO, SetCursor, WindowFromPoint, WM_SETCURSOR,
+};
 use sidera_core::text::Fonts;
 use sidera_core::gesture::TouchKind;
 use tiny_skia::Pixmap;
@@ -24,7 +28,7 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, BeginPaint,
-    BitBlt, CAPTUREBLT, CreateCompatibleBitmap, CreateCompatibleDC, CreateDIBSection,
+    BitBlt, CAPTUREBLT, CreateBitmap, CreateCompatibleBitmap, CreateCompatibleDC, CreateDIBSection,
     DIB_RGB_COLORS, CombineRgn, CreateRectRgn, DeleteDC, DeleteObject, EndPaint, GetDC,
     GetDIBits, HDC, HBITMAP, HGDIOBJ, PAINTSTRUCT, RGN_OR, ReleaseDC,
     SRCCOPY, ScreenToClient, SelectObject, SetWindowRgn, ValidateRect,
@@ -44,7 +48,7 @@ use windows_sys::Win32::UI::HiDpi::{
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
-    MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT,
+    MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, VK_F4,
     RegisterHotKey, ReleaseCapture, SendInput, SetCapture, UnregisterHotKey, VK_DOWN, VK_ESCAPE, VK_F5, VK_SHIFT,
     VK_UP, GetKeyState, SetFocus, VK_CONTROL, VK_MENU,
 };
@@ -53,13 +57,13 @@ use windows_sys::Win32::UI::Input::Pointer::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRect, AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
-    DestroyMenu, DestroyWindow, DispatchMessageW, GWLP_USERDATA, GWL_EXSTYLE,
+    DestroyMenu, DestroyWindow, DispatchMessageW, FindWindowW, GWLP_USERDATA, GWL_EXSTYLE,
     GetClientRect, GetClassNameW,
     GetForegroundWindow, GetCursorPos, GetSystemMetrics, GetWindowRect,
     GetWindowTextW, GetWindowThreadProcessId,
     GetWindowLongPtrW, HTCLIENT, HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW, IDI_APPLICATION,
     LoadCursorW, LoadIconW, LoadImageW, MF_STRING, MSG, PM_REMOVE, PeekMessageW,
-    PostMessageW, PostQuitMessage, RegisterClassW, SetForegroundWindow,
+    PostMessageW, PostQuitMessage, RegisterClassW, SetForegroundWindow, PT_PEN,
     TrackPopupMenu, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
     SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN, SM_CYVIRTUALSCREEN,
     SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
@@ -79,8 +83,21 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 const HOTKEY_TOGGLE: i32 = 1;
 const HOTKEY_QUIT: i32 = 2;
 const HOTKEY_PEN: i32 = 3;
+const HOTKEY_CLOSE_BOARD: i32 = 4;
 const WM_APP_TRAY: u32 = 0x8001;
+const WM_APP_RELAUNCH: u32 = 0x8002;
+const OVERLAY_CLASS: &str = "SideraOverlayWindow";
+const INPUT_TITLE: &str = "Sidera Input";
 const TRAY_ID: u32 = 1;
+
+pub fn notify_running_instance() {
+    unsafe {
+        let hwnd = FindWindowW(wide(OVERLAY_CLASS).as_ptr(), wide(INPUT_TITLE).as_ptr());
+        if !hwnd.is_null() {
+            PostMessageW(hwnd, WM_APP_RELAUNCH, 0, 0);
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrayAction {
@@ -97,9 +114,11 @@ pub enum WinEvent {
     MouseMove(i32, i32),
     MouseUp(i32, i32, u8),
     Wheel(i32, i32, f64),
-    Touch { id: i32, kind: TouchKind, x: i32, y: i32, diameter: f64 },
+    Touch { id: i32, kind: TouchKind, x: i32, y: i32, diameter: f64, stylus: bool },
     ToggleMode,
     PenMode,
+    CloseWhiteboard,
+    Relaunch,
     Tray(TrayAction),
     Quit,
     ThemeChanged,
@@ -125,7 +144,10 @@ pub struct Win32Plat {
     events: RefCell<VecDeque<WinEvent>>,
     input_rects: RefCell<Vec<IRect>>,
     full_input: Cell<bool>,
+    tool_cursor: Cell<(ToolCursor, f64, HCURSOR)>,
     text_input: Cell<bool>,
+    board_input: Cell<bool>,
+    board_focus: Cell<bool>,
     previous_focus: Cell<HWND>,
     touch_last: RefCell<HashMap<u32, (i32, i32, f64)>>,
     hdc_screen: HDC,
@@ -256,7 +278,7 @@ impl Win32Plat {
             let vw = GetSystemMetrics(SM_CXVIRTUALSCREEN).max(1);
             let vh = GetSystemMetrics(SM_CYVIRTUALSCREEN).max(1);
 
-            let class_name = wide("SideraOverlayWindow");
+            let class_name = wide(OVERLAY_CLASS);
             let title = wide(&format!("Sidera {}", sidera_core::app::VERSION));
             let hinstance = GetModuleHandleW(null());
 
@@ -301,7 +323,7 @@ impl Win32Plat {
                 return Err("CreateWindowExW(visual) 失败".into());
             }
 
-            let input_title = wide("Sidera Input");
+            let input_title = wide(INPUT_TITLE);
             let input_ex = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
             let input = CreateWindowExW(
                 input_ex,
@@ -415,7 +437,10 @@ impl Win32Plat {
                 events: RefCell::new(VecDeque::new()),
                 input_rects: RefCell::new(Vec::new()),
                 full_input: Cell::new(false),
+                tool_cursor: Cell::new((ToolCursor::Inherit, scale, null_mut())),
                 text_input: Cell::new(false),
+                board_input: Cell::new(false),
+                board_focus: Cell::new(false),
                 previous_focus: Cell::new(null_mut()),
                 touch_last: RefCell::new(HashMap::new()),
                 hdc_screen,
@@ -1072,6 +1097,12 @@ impl Win32Plat {
                 }
                 Some(0)
             }
+            WM_SETCURSOR if hwnd == self.input_hwnd && lo(lparam) == HTCLIENT as i32 => {
+                let (tool, _, handle) = self.tool_cursor.get();
+                if tool == ToolCursor::Inherit { return None; }
+                SetCursor(if handle.is_null() { LoadCursorW(null_mut(), IDC_ARROW) } else { handle });
+                Some(1)
+            }
             WM_NCHITTEST => {
                 let x = lo(lparam) - self.origin.get().0;
                 let y = hi(lparam) - self.origin.get().1;
@@ -1125,13 +1156,22 @@ impl Win32Plat {
                 self.on_pointer(msg, wparam);
                 Some(0)
             }
+            WM_CLOSE if self.board_input.get() => {
+                self.enqueue(WinEvent::CloseWhiteboard);
+                Some(0)
+            }
             WM_HOTKEY => {
                 match wparam as i32 {
                     HOTKEY_TOGGLE => self.enqueue(WinEvent::ToggleMode),
                     HOTKEY_QUIT => self.enqueue(WinEvent::Quit),
                     HOTKEY_PEN => self.enqueue(WinEvent::PenMode),
+                    HOTKEY_CLOSE_BOARD => self.enqueue(WinEvent::CloseWhiteboard),
                     _ => {}
                 }
+                Some(0)
+            }
+            WM_APP_RELAUNCH => {
+                self.enqueue(WinEvent::Relaunch);
                 Some(0)
             }
             WM_APP_TRAY => {
@@ -1185,6 +1225,7 @@ impl Win32Plat {
                     self.enqueue(WinEvent::Touch {
                         id: id as i32,
                         kind: TouchKind::End,
+                        stylus: false,
                         x,
                         y,
                         diameter: d,
@@ -1223,7 +1264,7 @@ impl Win32Plat {
             self.touch_last.borrow_mut().insert(id, (lx, ly, diameter));
             (lx, ly, diameter)
         };
-        self.enqueue(WinEvent::Touch { id: id as i32, kind, x, y, diameter: d });
+        self.enqueue(WinEvent::Touch { id: id as i32, kind, x, y, diameter: d, stylus: info.pointerType == PT_PEN });
     }
 }
 
@@ -1232,9 +1273,12 @@ impl Drop for Win32Plat {
         self.close_settings_window();
         self.gpu.borrow_mut().take();
         unsafe {
+            let cursor = self.tool_cursor.get().2;
+            if !cursor.is_null() { DestroyCursor(cursor); }
             UnregisterHotKey(self.input_hwnd, HOTKEY_TOGGLE);
             UnregisterHotKey(self.input_hwnd, HOTKEY_QUIT);
             UnregisterHotKey(self.input_hwnd, HOTKEY_PEN);
+            UnregisterHotKey(self.input_hwnd, HOTKEY_CLOSE_BOARD);
             tray_delete(self.input_hwnd);
             if self.tray_icon_owned && !self.tray_icon.is_null() {
                 DestroyIcon(self.tray_icon);
@@ -1266,21 +1310,7 @@ impl Drop for Win32Plat {
 }
 
 impl Win32Plat {
-    /// Own Ctrl+P only while a WPS slideshow is visible.
-    pub fn set_pen_hotkey(&self, on: bool) {
-        unsafe {
-            if on {
-                RegisterHotKey(self.input_hwnd, HOTKEY_PEN, MOD_CONTROL | MOD_NOREPEAT, 'P' as u32);
-            } else {
-                UnregisterHotKey(self.input_hwnd, HOTKEY_PEN);
-            }
-        }
-    }
-}
-
-impl Backend for Win32Plat {
-    fn set_text_input(&self, on: bool) {
-        if self.text_input.replace(on) == on { return; }
+    fn focus_input_window(&self, on: bool) {
         unsafe {
             let style = GetWindowLongPtrW(self.input_hwnd, GWL_EXSTYLE);
             if on {
@@ -1295,6 +1325,83 @@ impl Backend for Win32Plat {
                 }
             }
         }
+    }
+
+    /// Own Ctrl+P only while a WPS slideshow is visible.
+    pub fn set_pen_hotkey(&self, on: bool) {
+        unsafe {
+            if on {
+                RegisterHotKey(self.input_hwnd, HOTKEY_PEN, MOD_CONTROL | MOD_NOREPEAT, 'P' as u32);
+            } else {
+                UnregisterHotKey(self.input_hwnd, HOTKEY_PEN);
+            }
+        }
+    }
+}
+
+unsafe fn make_tool_cursor(hdc: HDC, tool: ToolCursor, scale: f64) -> HCURSOR {
+    let Some(image) = tool.image(scale) else { return null_mut() };
+    let size = image.bitmap.width() as i32;
+    let mut info: BITMAPINFO = std::mem::zeroed();
+    info.bmiHeader = BITMAPINFOHEADER {
+        biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: size, biHeight: -size,
+        biPlanes: 1, biBitCount: 32, biCompression: BI_RGB, ..std::mem::zeroed()
+    };
+    let mut bits = null_mut();
+    let color = CreateDIBSection(hdc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+    if color.is_null() { return null_mut(); }
+    let bytes = std::slice::from_raw_parts_mut(bits.cast::<u8>(), image.bitmap.data().len());
+    for (dst, src) in bytes.chunks_exact_mut(4).zip(image.bitmap.data().chunks_exact(4)) {
+        dst.copy_from_slice(&[src[2], src[1], src[0], src[3]]);
+    }
+    let mask = CreateBitmap(size, size, 1, 1, std::ptr::null());
+    let cursor = if mask.is_null() { null_mut() } else {
+        let handle = CreateIconIndirect(&ICONINFO {
+            fIcon: 0, xHotspot: image.hot.0.into(), yHotspot: image.hot.1.into(),
+            hbmMask: mask, hbmColor: color,
+        });
+        DeleteObject(mask);
+        handle
+    };
+    DeleteObject(color);
+    cursor
+}
+
+impl Backend for Win32Plat {
+    fn set_tool_cursor(&self, tool: ToolCursor) {
+        let scale = self.scale.get();
+        let (old_tool, old_scale, old) = self.tool_cursor.get();
+        if (tool, scale) == (old_tool, old_scale) { return; }
+        unsafe {
+            let handle = make_tool_cursor(self.hdc_screen, tool, scale);
+            self.tool_cursor.set((tool, scale, handle));
+            let mut point = POINT::default();
+            if GetCursorPos(&mut point) != 0 && WindowFromPoint(point) == self.input_hwnd {
+                SetCursor(if handle.is_null() { LoadCursorW(null_mut(), IDC_ARROW) } else { handle });
+            }
+            if !old.is_null() { DestroyCursor(old); }
+        }
+    }
+
+    fn set_whiteboard_input(&self, on: bool) {
+        if self.board_input.replace(on) == on { return; }
+        // Keep WPS focused if possible. When Alt+F4 is reserved, receive the
+        // normal WM_CLOSE on the input window instead of destroying it.
+        let focus = unsafe {
+            if on {
+                RegisterHotKey(self.input_hwnd, HOTKEY_CLOSE_BOARD, MOD_ALT | MOD_NOREPEAT, VK_F4 as u32) == 0
+            } else {
+                UnregisterHotKey(self.input_hwnd, HOTKEY_CLOSE_BOARD);
+                false
+            }
+        };
+        if self.board_focus.replace(focus) != focus && !self.text_input.get() {
+            self.focus_input_window(focus);
+        }
+    }
+    fn set_text_input(&self, on: bool) {
+        if self.text_input.replace(on) == on || self.board_focus.get() { return; }
+        self.focus_input_window(on);
     }
     fn as_any(&self) -> &dyn std::any::Any {
         self

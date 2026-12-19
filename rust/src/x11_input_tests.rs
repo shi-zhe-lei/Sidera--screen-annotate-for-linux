@@ -95,6 +95,82 @@ impl Drop for HeldButton<'_> {
 
 #[test]
 #[ignore = "requires an isolated Xvfb server"]
+fn tool_cursor_uses_an_explicit_arrow_only_on_visible_toolbars() {
+    use x11rb::protocol::xfixes;
+    let _server = SERVER.lock().unwrap();
+    let plat = platform(false);
+    let conn = &plat.x11.conn;
+    xfixes::query_version(conn, 5, 0).unwrap().reply().unwrap();
+    let mut app = crate::app::App::new(tiny_skia::Pixmap::new(320, 240).unwrap(), 320, 240);
+    let sample = |app: &crate::app::App, x: i16| {
+        xproto::warp_pointer(conn, x11rb::NONE, plat.win, 0, 0, 0, 0, x, 100).unwrap().check().unwrap();
+        plat.set_tool_cursor(ToolCursor::at(app, Some((x.into(), 100))));
+        xfixes::get_cursor_image(conn).unwrap().reply().unwrap().cursor_image
+    };
+    let arrow = sample(&app, 20);
+    assert_ne!(plat.cursors.borrow()[&ToolCursor::Arrow], x11rb::NONE);
+    for mode in [1, 2] {
+        app.set_tool_mode(mode);
+        app.drawing_tools.settle();
+        assert_eq!(sample(&app, 20), arrow);
+        assert_eq!(sample(&app, 300), arrow);
+        app.is_drawing = true;
+        app.last_pt = (160, 100);
+        let stroke = sample(&app, 160);
+        assert_ne!(stroke, arrow);
+        {
+            let _held = HeldButton::press(&plat.x11, 1);
+            for x in [20, 160, 300] {
+                app.last_pt = (x.into(), 100);
+                assert_eq!(sample(&app, x), stroke);
+            }
+        }
+        app.is_drawing = false;
+        assert_eq!(sample(&app, 300), arrow);
+        assert_eq!(app.mode, mode);
+    }
+}
+
+#[test]
+#[ignore = "requires an isolated Xvfb server"]
+fn tool_cursor_changes_do_not_remap_or_reshape_the_input_window() {
+    let _server = SERVER.lock().unwrap();
+    let plat = platform(false);
+    let before = input_rects(&plat);
+    let _ = remap_events(&plat);
+    let pen = ToolCursor::Pen(0xff0000);
+    let eraser = ToolCursor::Eraser(80);
+    plat.set_tool_cursor(pen);
+    let first = plat.cursors.borrow()[&pen];
+    assert_ne!(first, x11rb::NONE);
+    plat.set_tool_cursor(eraser);
+    assert_ne!(plat.cursors.borrow()[&eraser], first);
+    let idle = plat.cursors.borrow()[&eraser];
+    let active = ToolCursor::Erasing { diameter: 80, accent: 0x216F62 };
+    plat.set_tool_cursor(active);
+    let pressed = plat.cursors.borrow()[&active];
+    assert_ne!(pressed, x11rb::NONE);
+    assert_ne!(pressed, idle);
+    plat.set_tool_cursor(eraser);
+    assert_eq!(plat.cursors.borrow()[&eraser], idle);
+    plat.set_tool_cursor(active);
+    assert_eq!(plat.cursors.borrow()[&active], pressed);
+    plat.set_tool_cursor(ToolCursor::Erasing { diameter: 80, accent: 0xA44260 });
+    assert!(!plat.cursors.borrow().contains_key(&active));
+    plat.set_tool_cursor(ToolCursor::Arrow);
+    plat.set_tool_cursor(pen);
+    assert_eq!(plat.cursors.borrow()[&pen], first);
+    plat.set_scale(2.0);
+    plat.set_tool_cursor(eraser);
+    assert_eq!(plat.cursors.borrow().len(), 1);
+    assert_ne!(plat.cursors.borrow()[&eraser], x11rb::NONE);
+    plat.set_tool_cursor(ToolCursor::Arrow);
+    assert_eq!(input_rects(&plat), before);
+    assert_eq!(remap_events(&plat), (0, 0));
+}
+
+#[test]
+#[ignore = "requires an isolated Xvfb server"]
 fn input_shape_round_trips_partial_empty_and_full() {
     let _server = SERVER.lock().unwrap();
     let plat = platform(false);

@@ -1,60 +1,61 @@
 //! Eraser widths and the page-clear action share one touch layout on both rails.
-use super::{button_surface, draw_fading_popup, panel, sidebar_rect, tool_segments, Control, Ctx, PopupHit, R};
+use super::{button_surface, panel, tool_segments, Control, Ctx, PopupHit, R, ToolPopup};
 use crate::{app::{App, ERASER_SIZES}, text::Fonts, ui_icons::{self as icons, Glyph}, ui_theme::c};
 
 const HEADER: i32 = 38;
 const SIZE_ROW: i32 = 68;
 
-fn columns(width: i32) -> usize {
-    if width < 216 { 2 } else { ERASER_SIZES.len() }
+fn columns(app: &App) -> usize {
+    // Only narrow screens need a second row. A small toolbar keeps the same layout.
+    if app.screen_w < 216 { 2 } else { ERASER_SIZES.len() }
 }
 
-fn content_height(width: i32) -> i32 {
-    HEADER + ERASER_SIZES.len().div_ceil(columns(width)) as i32 * SIZE_ROW + 16 + 48 + 12
+fn layout(app: &App) -> ToolPopup {
+    let rows = ERASER_SIZES.len().div_ceil(columns(app)) as i32;
+    let height = HEADER + rows * SIZE_ROW + 16 + 48 + 12;
+    let eraser = tool_segments(app, app.popup_on_right)[2].1;
+    ToolPopup::new(app, eraser, height, HEADER + SIZE_ROW / 2)
 }
 
 pub fn eraser_popup_rect(app: &App) -> R {
-    let w = 264.min(app.screen_w);
-    let height = content_height(w);
-    let h = height.min(app.screen_h);
-    let side = app.popup_on_right;
-    let rail = sidebar_rect(app, side);
-    let eraser = tool_segments(app, side)[2].1;
-    let x = if side { rail.x - w - 8 } else { rail.x + rail.w + 8 };
-    let y = eraser.y + app.opening_sidebar_shift() + eraser.h / 2 - (HEADER + SIZE_ROW / 2) * h / height;
-    R { x: x.clamp(0, app.screen_w - w), y: y.clamp(0, app.screen_h - h), w, h }
+    layout(app).bounds
 }
 
-pub(super) fn eraser_controls(p: R) -> impl Iterator<Item = (PopupHit, R)> {
-    let columns = columns(p.w);
-    let height = content_height(p.w);
+fn cells(app: &App, p: R) -> impl Iterator<Item = (PopupHit, R)> {
+    let columns = columns(app);
     let inset = 12.min(p.w / 10);
     let x = move |col: usize| p.x + inset + (p.w - 2 * inset) * col as i32 / columns as i32;
-    let y = move |offset: i32| p.y + offset * p.h / height;
     let sizes = (0..ERASER_SIZES.len()).map(move |i| {
         let col = i % columns;
         let top = HEADER + (i / columns) as i32 * SIZE_ROW;
-        (PopupHit::EraserSize(i), R { x: x(col), y: y(top), w: x(col + 1) - x(col), h: y(top + SIZE_ROW) - y(top) })
+        (PopupHit::EraserSize(i), R { x: x(col), y: p.y + top, w: x(col + 1) - x(col), h: SIZE_ROW })
     });
-    let clear = R { x: x(0), y: y(height - 60), w: x(columns) - x(0), h: y(height - 12) - y(height - 60) };
-    sizes.chain(std::iter::once((PopupHit::ClearAll, clear)))
+    let clear = R { x: x(0), y: p.y + p.h - 60, w: x(columns) - x(0), h: 48 };
+    // A page change between press and release must not turn a normal clear
+    // into a request to discard a different page's restore snapshot.
+    let action = if app.can_restore_cleared() { PopupHit::DiscardCleared } else { PopupHit::ClearAll };
+    sizes.chain(std::iter::once((action, clear)))
+}
+
+pub(super) fn eraser_controls(app: &App) -> impl Iterator<Item = (PopupHit, R)> {
+    let popup = layout(app);
+    cells(app, popup.content).map(move |(hit, cell)| (hit, popup.screen_rect(cell)))
 }
 
 pub fn eraser_popup_hit(app: &App, x: i32, y: i32) -> Option<PopupHit> {
-    eraser_controls(eraser_popup_rect(app)).find(|(_, r)| r.contains(x, y)).map(|(hit, _)| hit)
+    eraser_controls(app).find(|(_, r)| r.contains(x, y)).map(|(hit, _)| hit)
 }
 
 pub(super) fn draw_eraser_popup(app: &App, fonts: &Fonts, ctx: &mut Ctx) {
-    let p = eraser_popup_rect(app);
-    draw_fading_popup(app, ctx, p, |ctx| {
+    layout(app).draw(app, ctx, |ctx, p| {
         let palette = ctx.palette;
         panel(ctx, p, 13.0, 1.0);
-        let baseline = (p.y + 27 * p.h / content_height(p.w)) as f32;
+        let baseline = (p.y + 27) as f32;
         ctx.text(fonts, "橡皮大小", (p.x + 16) as f32, baseline, 15.0, c(palette.text));
         let current = format!("{} px", app.eraser_width());
         ctx.text(fonts, &current, (p.x + p.w - 16) as f32 - fonts.text_width(&current, 13.0),
             baseline, 13.0, c(palette.muted));
-        for (hit, cell) in eraser_controls(p) {
+        for (hit, cell) in cells(app, p) {
             match hit {
                 PopupHit::EraserSize(i) => {
                     let selected = i == app.cur_eraser;
@@ -71,11 +72,15 @@ pub(super) fn draw_eraser_popup(app: &App, fonts: &Fonts, ctx: &mut Ctx) {
                     let label = R { y: cell.y + cell.h * 3 / 5, h: cell.h / 3, ..cell };
                     ctx.text_center(fonts, label, &ERASER_SIZES[i].to_string(), 14.0, c(palette.text));
                 }
-                PopupHit::ClearAll => {
+                PopupHit::ClearAll | PopupHit::DiscardCleared => {
                     let y = (cell.y - 8) as f32;
                     ctx.stroke_line(((p.x + 16) as f32, y), ((p.x + p.w - 16) as f32, y), c(palette.border), 1.0);
-                    button_surface(app, ctx, Control::Popup(hit), cell, 9.0, c(palette.paper), c(palette.control_border()));
-                    let title = "清空当前页";
+                    let (title, fill, border) = if hit == PopupHit::DiscardCleared {
+                        ("彻底清除", palette.danger_light, palette.danger)
+                    } else {
+                        ("清空当前页", palette.paper, palette.control_border())
+                    };
+                    button_surface(app, ctx, Control::Popup(hit), cell, 9.0, c(fill), c(border));
                     let x = cell.x as f32 + (cell.w as f32 - 32.0 - fonts.text_width(title, 15.0)) / 2.0;
                     let cy = cell.y as f32 + cell.h as f32 / 2.0;
                     icons::draw(ctx, Glyph::Trash, x, cy - 12.5, 25.0, c(palette.danger), c(palette.danger));

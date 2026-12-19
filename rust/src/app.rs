@@ -17,10 +17,32 @@ pub const SB_BASE_ICON: f64 = 30.0;
 pub const SB_BASE_DOT: f64 = 19.0;
 pub const DEFAULT_SB_SCALE: f64 = 1.0;
 pub const DEFAULT_SIDEBAR_ALPHA: u8 = 80;
-/// 首次启动时工具栏垂直位置（0 = 顶部，100 = 底部）。
-pub const DEFAULT_SIDEBAR_POSITION: f32 = 50.0;
+/// 启动时工具栏在可移动范围内的位置（0 = 顶部，100 = 底部）。
+pub const DEFAULT_SIDEBAR_POSITION: u8 = 50;
 pub const DEFAULT_LARGE_TOUCH_THRESHOLD: f64 = 64.0;
 pub const DEFAULT_LARGE_ERASE_SCALE10: i32 = 12;
+
+/// Applies only to the contact that closes the pen palette.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PenTapSettings {
+    pub enabled: bool,
+    pub max_ms: i64,
+    pub finger_px: i32,
+    pub pointer_px: i32,
+}
+
+impl PenTapSettings {
+    pub const MIN_MS: i64 = 50;
+    pub const MAX_MS: i64 = 500;
+    pub const MAX_PX: i32 = 20;
+}
+
+impl Default for PenTapSettings {
+    fn default() -> Self {
+        Self { enabled: true, max_ms: 200, finger_px: 6, pointer_px: 3 }
+    }
+}
+
 pub const DEFAULT_STARTUP_DELAY: u32 = 10;
 pub const DEFAULT_SIDEBAR_EXPAND_MINUTES: u32 = 2;
 pub const MIN_STARTUP_DELAY: u32 = 5;
@@ -176,6 +198,8 @@ impl CoordGuide {
 pub struct App {
     // 模式 0=光标 1=画笔 2=橡皮
     pub mode: i32,
+    // Only native pointer events update this. Touch also uses the UI handlers.
+    pub mouse_position: Option<(i32, i32)>,
     pub pen_popup_visible: bool,
     pub eraser_popup_visible: bool,
     pub process_block_open: bool,
@@ -233,8 +257,12 @@ pub struct App {
     pub classroom_timer: crate::classroom_timer::Timer,
     pub timer_panel_right: bool,
     pub drawing_tools: crate::toolbar::DrawingTools,
+    pub(crate) restore_transition: crate::toolbar::RestoreTransition,
     pub tool_selector: crate::toolbar::ToolSelector,
     pub sidebar_drag: Option<crate::ui::SidebarDragFeedback>,
+    pub sidebar_startup_position: u8,
+    // Each output keeps its own temporary drag position for this session.
+    sidebar_moved: bool,
     pub sb_y: i32,
     sidebar_scroll: i32,
     pub sidebar_anim_start: Option<std::time::Instant>,
@@ -249,6 +277,8 @@ pub struct App {
 
     // 绘制状态
     pub is_drawing: bool,
+    pub(crate) pen_preview: Option<crate::paint::PenPreview>,
+    pub(crate) cancelled_pen_touch: Option<i32>,
     pub last_pt: (i32, i32),
     pub stroke_start_ms: i64,
     pub last_pen_w: i32,
@@ -272,6 +302,7 @@ pub struct App {
     pub preview_cache_pages: i32,
     pub(crate) screenshot_feedback: crate::toolbar::ScreenshotFeedback,
     pub(crate) presentation_fade: crate::toolbar::PresentationFade,
+    pub(crate) toolbar_ripple: crate::ui::Ripple,
     /// Main-thread deadline for the keyboard fallback when the add-in is too old
     /// to handle the targeted EXIT command.
     pub(crate) wps_exit_deadline: i64,
@@ -316,6 +347,7 @@ pub struct App {
     pub palm_erase_w: i32,
     pub large_touch_threshold: f64,
     pub large_erase_scale10: i32,
+    pub pen_tap: PenTapSettings,
 
     // 手势引擎
     pub t_prev_pos: HashMap<i32, (i32, i32)>,
@@ -378,6 +410,7 @@ impl App {
     pub fn new(canvas: Pixmap, screen_w: i32, screen_h: i32) -> Self {
         let mut app = App {
             mode: 0,
+            mouse_position: None,
             pen_popup_visible: false,
             eraser_popup_visible: false,
             process_block_open: false,
@@ -423,10 +456,13 @@ impl App {
             classroom_timer: Default::default(),
             timer_panel_right: false,
             drawing_tools: crate::toolbar::DrawingTools::default(),
+            restore_transition: crate::toolbar::RestoreTransition::default(),
             tool_selector: crate::toolbar::ToolSelector::default(),
             sidebar_drag: None,
             saved_drawing_tools: false,
-            sb_y: (((screen_h - sb_height_of(DEFAULT_SB_SCALE)) as f32) * DEFAULT_SIDEBAR_POSITION / 100.0).round() as i32,
+            sidebar_startup_position: DEFAULT_SIDEBAR_POSITION,
+            sidebar_moved: false,
+            sb_y: 0,
             sidebar_scroll: 0,
             sidebar_anim_start: None,
             sidebar_anim_from: 0.0,
@@ -436,6 +472,8 @@ impl App {
             cur_pen: DEFAULT_PEN_INDEX,
             cur_eraser: DEFAULT_ERASER_INDEX,
             is_drawing: false,
+            pen_preview: None,
+            cancelled_pen_touch: None,
             last_pt: (0, 0),
             stroke_start_ms: 0,
             last_pen_w: 0,
@@ -451,6 +489,7 @@ impl App {
             preview_cache_pages: 3,
             screenshot_feedback: Default::default(),
             presentation_fade: Default::default(),
+            toolbar_ripple: Default::default(),
             wps_exit_deadline: 0,
             theme: crate::ui_theme::Theme::default(),
             hotkey_ok: false,
@@ -483,6 +522,7 @@ impl App {
             palm_erase_w: PALM_ERASE_WIDTH,
             large_touch_threshold: DEFAULT_LARGE_TOUCH_THRESHOLD,
             large_erase_scale10: DEFAULT_LARGE_ERASE_SCALE10,
+            pen_tap: PenTapSettings::default(),
             t_prev_pos: HashMap::new(),
             t_prev_role: HashMap::new(),
             t_unknown_shape: std::collections::HashSet::new(),
@@ -503,6 +543,7 @@ impl App {
             scale: 1.0,
             log_cleared_until: 0,
         };
+        app.align_sidebar();
         app.update_preview_cache_window();
         app
     }
@@ -544,10 +585,23 @@ impl App {
     pub fn sb_dot(&self) -> i32 {
         ((SB_BASE_DOT * self.sb_scale) as i32).max(10)
     }
+    /// On a whiteboard the cursor edits the current page's coordinate system
+    /// or curve. A finished guide can still be selected again.
+    pub fn cursor_available(&self) -> bool {
+        !self.whiteboard || self.coord.is_some()
+    }
+    pub(crate) fn sidebar_pen_slot(&self) -> i32 {
+        i32::from(!self.whiteboard) + i32::from(self.cursor_available())
+    }
+    // Whiteboard pages can alternate between two and three tools. Grow
+    // upwards from the pen so the page keys stay under the same finger.
+    fn guide_row_height(&self) -> i32 {
+        if self.whiteboard && self.cursor_available() { self.sb_btn() + 6 } else { 0 }
+    }
     pub fn sb_height(&self) -> i32 {
         let base = sb_compact_height_of(self.sb_scale) + self.drawing_tools_height()
             - self.sb_page_h() - 6 + self.sidebar_page_space();
-        let mut height = if self.whiteboard { base - (self.sb_btn() + 6) } else { base };
+        let mut height = base - (2 - self.sidebar_pen_slot()) * (self.sb_btn() + 6);
         if self.classroom_timer_enabled { height += self.sb_btn() + 6; }
         height
     }
@@ -555,7 +609,22 @@ impl App {
     /// Height changes (tools, page count, scale) share these bounds with dragging.
     pub fn sidebar_y(&self, height: i32) -> i32 {
         let space = self.screen_h - height;
-        if space < 0 { -self.sidebar_scroll.clamp(0, -space) } else { self.sb_y.clamp(0, space) }
+        if space < 0 { -self.sidebar_scroll.clamp(0, -space) }
+        else { (self.sb_y - self.guide_row_height()).clamp(0, space) }
+    }
+    /// Use the actual height after loading the scale and optional rows.
+    /// Ordinary tool changes keep the anchor so that buttons don't jump.
+    pub(crate) fn align_sidebar(&mut self) {
+        if self.sidebar_moved { return; }
+        let travel = (self.screen_h - self.sidebar_position_height()).max(0);
+        let offset = (i64::from(travel) * i64::from(self.sidebar_startup_position) + 50) / 100;
+        self.sb_y = offset as i32 + self.guide_row_height();
+        self.sidebar_scroll = 0;
+    }
+    pub(crate) fn set_sidebar_startup_position(&mut self, percent: u8) {
+        self.sidebar_startup_position = percent.min(100);
+        self.sidebar_moved = false;
+        self.align_sidebar();
     }
     /// Scroll an oversized rail without losing the teacher's normal docking position.
     pub fn move_sidebar_to(&mut self, y: i32, height: i32) -> i32 {
@@ -563,10 +632,14 @@ impl App {
         if space < 0 {
             self.sidebar_scroll = -y.clamp(space, 0);
         } else {
-            self.sb_y = y.clamp(0, space);
+            self.sidebar_moved = true;
+            self.sb_y = y.clamp(0, space) + self.guide_row_height();
             self.sidebar_scroll = 0;
         }
         self.sidebar_y(height)
+    }
+    pub fn preferences_visible(&self) -> bool {
+        self.settings_open || self.process_block_open
     }
     pub fn previewing_sidebars(&self) -> bool {
         self.settings_open && self.settings_ui.tab == crate::settings_state::Tab::Appearance
@@ -622,6 +695,7 @@ impl App {
             - self.sidebar_y(height)
     }
     pub fn set_tool_mode(&mut self, mode: i32) {
+        if mode == 0 && !self.cursor_available() { return; }
         self.tool_selector.select(self.mode, mode);
         self.mode = mode;
         if mode != 0 { self.drawing_tools.set_expanded(true); }
@@ -671,10 +745,10 @@ impl App {
         Some((left.as_nanos() * u128::from(u8::MAX)).div_ceil(total.as_nanos()) as u8)
     }
 
-    /// Visual animations that need a frame even without input (the presentation
-    /// fade). Sidebar/tool animations are queried separately.
+    /// Visual animations that need a frame even without input.
     pub fn animating(&self) -> bool {
-        self.presentation_fade.animating()
+        self.presentation_fade.animating() || self.restore_transition.animating()
+            || self.settings_ui.ripple.active() || self.toolbar_ripple.active()
     }
 
     pub fn sidebar_expand_due(&self) -> bool {
@@ -744,6 +818,12 @@ impl App {
         if let Some(picker) = &mut self.page_picker { picker.live_ink.take(); }
     }
     pub fn clear_undo(&mut self) {
+        // A page replacement must never carry an unresolved contact into the
+        // new canvas, even when the backend delivers its release afterwards.
+        if self.pen_preview.is_some() {
+            self.is_drawing = false;
+            self.reset_palm_gesture();
+        }
         self.invalidate_board_preview();
         self.undo.clear();
     }
@@ -817,7 +897,7 @@ impl App {
             Some(UndoEntry::Guide(previous)) => {
                 let editing = self.coord.is_some_and(|c| c.editing);
                 self.coord = previous.map(|mut c| { c.editing = editing; c });
-                if editing && self.coord.is_none() { self.set_tool_mode(1); }
+                if self.mode == 0 && !self.cursor_available() { self.set_tool_mode(1); }
                 self.conic_menu = None;
                 self.save_coord_page();
                 return;
@@ -847,6 +927,9 @@ impl App {
 
     // ---- 手势复位 ----
     pub fn reset_palm_gesture(&mut self) {
+        if let Some(preview) = self.pen_preview.take() {
+            self.cancelled_pen_touch = preview.touch;
+        }
         self.t_prev_pos.clear();
         self.t_prev_role.clear();
         self.t_unknown_shape.clear();
@@ -902,6 +985,17 @@ impl App {
             && self.clear_history.available(self.current_slide, self.whiteboard)
     }
 
+    pub(crate) fn merged_restore(&self) -> bool {
+        matches!(self.mode, 1 | 2) && self.drawing_tools.expanded() && self.can_restore_cleared()
+    }
+
+    pub(crate) fn advance_restore_at(&mut self, now: std::time::Instant) -> bool {
+        // During drawer expansion the available height already animates the key.
+        let animate = self.drawing_tools.expanded() && !self.drawing_tools.animating()
+            && !self.collapsed && !self.avoid_active;
+        self.restore_transition.advance_at(self.can_restore_cleared(), self.merged_restore(), animate, now)
+    }
+
     /// 用户点“清除”前调用；空白页不记录，避免恢复出一张空快照。
     pub fn remember_before_clear(&mut self) {
         crate::paint::commit_stroke(self);
@@ -954,8 +1048,7 @@ impl App {
         self.screen_w = w;
         self.screen_h = h;
         self.rebuild_canvas();
-        let sbh = if self.collapsed { self.collapsed_h() } else { self.sb_height() };
-        if resized { self.sb_y = ((h - sbh) / 2).clamp(0, (h - sbh).max(0)); }
+        if resized { self.align_sidebar(); }
     }
 
     // ---- 当前生效缓存 ----
@@ -1034,7 +1127,7 @@ impl App {
                 coord
             });
             self.coord_page = page;
-            if was_editing { self.set_tool_mode(1); }
+            if was_editing || (self.mode == 0 && !self.cursor_available()) { self.set_tool_mode(1); }
             self.conic_menu = None;
             self.select_mode = false;
             self.lasso.clear();
@@ -1118,6 +1211,7 @@ impl App {
 
     pub fn delete_coord(&mut self) {
         let before = self.coord.take();
+        if self.mode == 0 && !self.cursor_available() { self.set_tool_mode(1); }
         self.coord_page = self.current_slide;
         self.record_coord_change(before);
         self.conic_menu = None;
@@ -1200,6 +1294,7 @@ impl App {
         self.thumb_target_at = 0;
         self.wb_limit_msg_until = 0;
         self.load_page(self.current_slide);
+        self.restore_transition = Default::default();
         if !self.whiteboard {
             // A missing cached page must not receive partial tiles from its
             // old image. A genuinely blank page can still undo an erasure.
@@ -1385,6 +1480,11 @@ fn parse_settings(app: &mut App, content: &str) {
             "sidebarExpandMinutes" => {
                 if let Ok(minutes) = v.parse::<u32>() { app.sidebar_expand_minutes = minutes.clamp(1,20); }
             }
+            "sidebarStartupPosition" => {
+                if let Ok(percent) = v.trim().parse::<i32>() {
+                    app.sidebar_startup_position = percent.clamp(0, 100) as u8;
+                }
+            }
             "sbScale" => {
                 if let Ok(f) = v.parse::<f64>() {
                     if f.is_finite() { app.sb_scale = f.clamp(0.5, 1.4); }
@@ -1438,9 +1538,24 @@ fn parse_settings(app: &mut App, content: &str) {
                     app.large_erase_scale10 = n.clamp(8, 25);
                 }
             }
+            "penTapEnabled" => match v {
+                "0" => app.pen_tap.enabled = false,
+                "1" => app.pen_tap.enabled = true,
+                _ => {}
+            },
+            "penTapMaxMs" => if let Ok(n) = v.parse::<i64>() {
+                app.pen_tap.max_ms = n.clamp(PenTapSettings::MIN_MS, PenTapSettings::MAX_MS);
+            },
+            "penTapFingerPx" => if let Ok(n) = v.parse::<i32>() {
+                app.pen_tap.finger_px = n.clamp(0, PenTapSettings::MAX_PX);
+            },
+            "penTapPointerPx" => if let Ok(n) = v.parse::<i32>() {
+                app.pen_tap.pointer_px = n.clamp(0, PenTapSettings::MAX_PX);
+            },
             _ => {}
         }
     }
+    app.align_sidebar();
 }
 
 pub fn save_settings(app: &App) {
@@ -1461,11 +1576,13 @@ pub fn save_settings(app: &App) {
 
 fn serialize_settings(app: &App) -> String {
     format!(
-        "configVersion=4\nwpsDebug={}\nwpsTestMode={}\nstartupDelay={}\nsidebarExpandMinutes={}\nsbScale={:.2}\nsidebarAlpha={}\nfadeToolbarDuringShow={}\ntoolbarIconsOnly={}\nrenderCompat={}\nrenderBackend={}\npreviewCacheEnabled={}\npreviewCachePages={}\nprocessBlock={}\nclassroomTimer={}\neraserSize={}\nlargeTouchThreshold={}\nlargeEraseScale10={}\ntheme={}\nthemeAccent={}\n",
+        "configVersion=4\nwpsDebug={}\nwpsTestMode={}\nstartupDelay={}\nsidebarExpandMinutes={}\nsidebarStartupPosition={}\nsbScale={:.2}\nsidebarAlpha={}\nfadeToolbarDuringShow={}\ntoolbarIconsOnly={}\nrenderCompat={}\nrenderBackend={}\npreviewCacheEnabled={}\npreviewCachePages={}\nprocessBlock={}\nclassroomTimer={}\neraserSize={}\nlargeTouchThreshold={}\nlargeEraseScale10={}\n\
+         penTapEnabled={}\npenTapMaxMs={}\npenTapFingerPx={}\npenTapPointerPx={}\ntheme={}\nthemeAccent={}\n",
         1,
         1,
         app.startup_delay,
         app.sidebar_expand_minutes.clamp(1,20),
+        app.sidebar_startup_position,
         app.sb_scale,
         app.sidebar_alpha,
         u8::from(app.fade_toolbar_during_show),
@@ -1479,6 +1596,10 @@ fn serialize_settings(app: &App) -> String {
         app.cur_eraser,
         app.large_touch_threshold as i32,
         app.large_erase_scale10,
+        u8::from(app.pen_tap.enabled),
+        app.pen_tap.max_ms,
+        app.pen_tap.finger_px,
+        app.pen_tap.pointer_px,
         app.theme.preference.key(),
         app.theme.accent.key(),
     )
@@ -1917,6 +2038,55 @@ mod theme_tests {
         let mut current = make();
         parse_settings(&mut current, "configVersion=4\npreviewCacheEnabled=0\n");
         assert!(!current.preview_cache_enabled);
+    }
+
+    #[test]
+    fn developer_options_preserve_legacy_palm_settings_and_clamp_tap_values() {
+        let make = || App::new(Pixmap::new(120, 100).unwrap(), 120, 100);
+        let mut app = make();
+        parse_settings(&mut app, "configVersion=4\nlargeTouchThreshold=73\nlargeEraseScale10=15\n");
+        assert_eq!(app.pen_tap, PenTapSettings::default());
+        app.pen_tap = PenTapSettings { enabled: false, max_ms: 275, finger_px: 12, pointer_px: 4 };
+        let mut loaded = make();
+        parse_settings(&mut loaded, &serialize_settings(&app));
+        assert_eq!(loaded.pen_tap, app.pen_tap);
+        assert_eq!((loaded.large_touch_threshold, loaded.large_erase_scale10), (73.0, 15));
+        parse_settings(&mut loaded, "penTapEnabled=?\npenTapMaxMs=9999\npenTapFingerPx=-1\npenTapPointerPx=999\n");
+        assert_eq!(loaded.pen_tap, PenTapSettings { enabled: false, max_ms: 500, finger_px: 0, pointer_px: 20 });
+    }
+
+    #[test]
+    fn sidebar_startup_position_round_trips_independently_of_drag_and_display_size() {
+        let mut app = App::new(Pixmap::new(1, 1).unwrap(), 1280, 900);
+        parse_settings(&mut app, "sidebarStartupPosition=73\nclassroomTimer=1\nsbScale=1.25\n");
+        assert_eq!(app.sb_y, ((900 - app.sb_height()) as f32 * 0.73).round() as i32);
+        app.move_sidebar_to(15, app.sb_height());
+        app.sidebar_alpha = 200;
+        let saved = serialize_settings(&app);
+        assert!(saved.contains("sidebarStartupPosition=73\n"));
+        assert_eq!(app.sb_y, 15);
+
+        let mut next = App::new(Pixmap::new(1, 1).unwrap(), 1920, 1080);
+        parse_settings(&mut next, &saved);
+        assert_eq!(next.sidebar_startup_position, 73);
+        assert_eq!(next.sb_y, ((1080 - next.sb_height()) as f32 * 0.73).round() as i32);
+        next.configure_geometry(640, 360, 1.0);
+        assert_eq!(next.sidebar_y(next.sb_height()), 0);
+        next.configure_geometry(800, 960, 1.25);
+        assert_eq!(next.sb_y, ((960 - next.sb_height()) as f32 * 0.73).round() as i32);
+    }
+
+    #[test]
+    fn sidebar_startup_position_handles_legacy_configs_and_bounds() {
+        for (setting, percent) in [("", 50), ("bad", 50), ("-1", 0), ("0", 0), ("50", 50), ("100", 100), ("101", 100)] {
+            let mut app = App::new(Pixmap::new(1, 1).unwrap(), 1280, 901);
+            let mut config = String::from("configVersion=4\nsbScale=0.83\n");
+            if !setting.is_empty() { config.push_str(&format!("sidebarStartupPosition={setting}\n")); }
+            parse_settings(&mut app, &config);
+            assert_eq!(app.sidebar_startup_position, percent);
+            let travel = app.screen_h - app.sb_height();
+            assert_eq!(app.sb_y, (travel as f32 * f32::from(percent) / 100.0).round() as i32);
+        }
     }
 
     #[test]

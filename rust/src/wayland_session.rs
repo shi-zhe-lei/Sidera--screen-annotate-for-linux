@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use std::sync::mpsc::Receiver;
 use wayland_client::protocol::wl_keyboard;
 use crate::desktop::Desktop;
+use crate::cursor::ToolCursor;
 
 struct OutputSurface {
     id: String,
@@ -19,9 +20,34 @@ impl Drop for WlPlat {
 #[derive(Clone)]
 struct Contact { id: i32, output: String, x: i32, y: i32 }
 struct TouchAction { contact: Contact, kind: TouchKind }
+struct PointerFocus {
+    output: String,
+    serial: u32,
+    position: (i32, i32),
+    applied: Option<(ToolCursor, i32)>,
+}
+
+fn set_pointer_image(pointer: &ThemedPointer, shm: &Shm, serial: u32, tool: ToolCursor, scale: i32)
+    -> Option<()>
+{
+    let image = tool.image(scale as f64)?;
+    let size = image.bitmap.width() as i32;
+    let mut pool = smithay_client_toolkit::shm::slot::SlotPool::new(image.bitmap.data().len(), shm).ok()?;
+    let (buffer, pixels) = pool.create_buffer(size, size, size * 4, wl_shm::Format::Argb8888).ok()?;
+    copy_rect(pixels, image.bitmap.data(), size, size, (0, 0, size, size));
+    let surface = pointer.surface();
+    if surface.version() >= 3 { surface.set_buffer_scale(scale); }
+    buffer.attach_to(surface).ok()?;
+    surface.damage(0, 0, size / scale, size / scale);
+    surface.commit();
+    pointer.pointer().set_cursor(serial, Some(surface), image.hot.0 as i32 / scale, image.hot.1 as i32 / scale);
+    Some(())
+}
+
 struct SeatDevices {
     seat: wl_seat::WlSeat,
     pointer: Option<ThemedPointer>,
+    pointer_focus: Option<PointerFocus>,
     touch: Option<wl_touch::WlTouch>,
     keyboard: Option<ZwpVirtualKeyboardV1>,
     text_keyboard: Option<wl_keyboard::WlKeyboard>,
@@ -34,7 +60,7 @@ struct SeatDevices {
 }
 impl SeatDevices {
     fn new(seat: wl_seat::WlSeat) -> Self {
-        Self { seat, pointer: None, touch: None, keyboard: None, text_keyboard: None, keyboard_output: None, mods: 0,
+        Self { seat, pointer: None, pointer_focus: None, touch: None, keyboard: None, text_keyboard: None, keyboard_output: None, mods: 0,
             virtual_pointers: HashMap::new(), contacts: HashMap::new(), actions: Vec::new(), shapes: HashMap::new() }
     }
 }
@@ -178,6 +204,20 @@ fn nearest_wayland_major(
     best.map(|(_, major)| major)
 }
 impl WlState {
+    fn update_cursors(&mut self) {
+        for seat in &mut self.seats {
+            let (Some(pointer), Some(focus)) = (&seat.pointer, &mut seat.pointer_focus) else { continue };
+            let Some(output) = self.desktop.outputs.get(&focus.output) else { continue };
+            let tool = ToolCursor::at(&output.app, Some(focus.position));
+            let scale = if pointer.surface().version() >= 3 { output.app.scale.ceil() as i32 } else { 1 };
+            if focus.applied == Some((tool, scale)) { continue; }
+            if set_pointer_image(pointer, &self.shm, focus.serial, tool, scale).is_none() {
+                let _ = pointer.set_cursor(&self.conn, CursorIcon::Default);
+            }
+            focus.applied = Some((tool, scale));
+        }
+    }
+
     fn surface_id(&self, surface: &wl_surface::WlSurface) -> Option<String> {
         self.surfaces.iter().find(|s| &s.surface == surface).map(|s| s.id.clone())
     }
@@ -206,6 +246,7 @@ impl WlState {
             frames:RefCell::new(ShmFrames::new(&self.shm)),logical:Cell::new((0,0)),dims:Cell::new((0,0)),scale:Cell::new(scale),
             viewport:RefCell::new(viewport),uinput:self.uinput.clone(),back:RefCell::new(Pixmap::new(1,1).unwrap()),
             vk:self.vk.clone(),pointer:RefCell::new(None),dirty:Cell::new(None),input_dirty:Cell::new(false),
+            board_input:Cell::new(false),text_input:Cell::new(false),
             gpu_wanted:self.gpu_enabled,backend_pref:self.backend_pref,gpu:RefCell::new(None),gpu_tried:Cell::new(false),
             gpu_last_present:Cell::new(None),board:RefCell::new(None),
             wps_foreground:self.wps_foreground.clone(),wps_fullscreen:self.wps_fullscreen.clone() };
@@ -218,6 +259,7 @@ impl WlState {
         self.desktop.remove(id);
         self.surfaces.retain(|surface|surface.id != id);
         for seat in &mut self.seats {
+            if seat.pointer_focus.as_ref().is_some_and(|focus| focus.output == id) { seat.pointer_focus = None; }
             seat.contacts.retain(|_,c| c.output != id);
             seat.actions.retain(|a| a.contact.output != id);
             seat.shapes.retain(|key,_| seat.contacts.values().any(|c| c.id == *key));
@@ -480,6 +522,13 @@ fn evdev_char(key: u32, upper: bool) -> Option<char> {
     Some(if upper { shifted } else { lower })
 }
 
+fn board_close_key(key: u32, modifiers: u32) -> bool {
+    // wl_keyboard uses evdev keycodes and XKB modifier masks.
+    const ALT: u32 = 1 << 3;
+    const LOCKS: u32 = (1 << 1) | (1 << 4);
+    key == u32::from(evdev::KeyCode::KEY_F4.0) && modifiers & !LOCKS == ALT
+}
+
 pub(crate) fn text_key(key: u32, modifiers: u32) -> Option<crate::value_input::Key> {
     use crate::value_input::Key;
     Some(match key {
@@ -528,9 +577,11 @@ impl wayland_client::Dispatch<wl_keyboard::WlKeyboard, ()> for WlState {
                 state.seats[index].mods = mods_depressed | mods_latched | (mods_locked & 2);
             }
             wl_keyboard::Event::Key { key, state: wayland_client::WEnum::Value(KeyState::Pressed), .. } => {
-                if let (Some(id), Some(command)) = (
-                    state.seats[index].keyboard_output.clone(), text_key(key, state.seats[index].mods),
-                ) {
+                let Some(id) = state.seats[index].keyboard_output.clone() else { return };
+                let mods = state.seats[index].mods;
+                if board_close_key(key, mods) {
+                    state.desktop.exit_whiteboard(&id);
+                } else if let Some(command) = text_key(key, mods) {
                     state.desktop.value_key(&id, command);
                 }
             }
@@ -581,6 +632,7 @@ impl SeatHandler for WlState {
             }
         }
         if capability == Capability::Pointer {
+            self.seats[index].pointer_focus = None;
             self.seats[index].pointer.take();
             for id in self.desktop.outputs.keys().cloned().collect::<Vec<_>>() { self.desktop.cancel(&id); }
         }
@@ -604,12 +656,20 @@ impl PointerHandler for WlState {
             let Some(id) = self.surface_id(&event.surface) else { continue };
             let (x,y) = (event.position.0 as i32,event.position.1 as i32);
             match event.kind {
-                PointerEventKind::Enter {..} => {
-                    if let Some(pointer) = self.seats[index].pointer.as_ref() { let _ = pointer.set_cursor(conn,CursorIcon::Default); }
+                PointerEventKind::Enter {serial} => {
+                    self.seats[index].pointer_focus = Some(PointerFocus {
+                        output: id.clone(), serial, position: (x, y), applied: None,
+                    });
                     self.desktop.motion(&id,x,y);
                 }
-                PointerEventKind::Leave {..} => self.desktop.leave(&id),
-                PointerEventKind::Motion {..} => self.desktop.motion(&id,x,y),
+                PointerEventKind::Leave {..} => {
+                    self.seats[index].pointer_focus = None;
+                    self.desktop.leave(&id);
+                }
+                PointerEventKind::Motion {..} => {
+                    if let Some(focus) = &mut self.seats[index].pointer_focus { focus.position = (x, y); }
+                    self.desktop.motion(&id,x,y);
+                }
                 PointerEventKind::Axis {vertical,..} => {
                     let pages = if vertical.discrete != 0 { vertical.discrete as f64 }
                         else { vertical.absolute / crate::page_picker::ROW };
@@ -624,6 +684,7 @@ impl PointerHandler for WlState {
         // Present pointer drawing in the same dispatch turn instead of waiting
         // for the 16 ms housekeeping timer.
         self.desktop.flush_frames();
+        self.update_cursors();
         let _ = conn.flush();
     }
 }
@@ -755,6 +816,7 @@ pub fn run(prepared:PreparedWayland,fonts:Fonts,icon:Option<Pixmap>,icon_big:Opt
         let frame_started = std::time::Instant::now();
         state.poll_evdev_touch_sizes();
         state.desktop.tick();
+        state.update_cursors();
         let _ = state.conn.flush();
         let fast = state.desktop.needs_fast_frames() || state.desktop.settings_animating();
         let interval = Duration::from_millis(if fast { 4 } else { 16 });

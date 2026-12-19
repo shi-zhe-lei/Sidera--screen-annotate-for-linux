@@ -1,31 +1,18 @@
 //! Pen palette layout, hit testing and painting for the shared sidebar.
-use super::{button_surface, draw_fading_popup, panel, sidebar_pen_rect, sidebar_rect, Control, Ctx, PopupHit, R};
+use super::{button_surface, panel, sidebar_pen_rect, Control, Ctx, PopupHit, R, ToolPopup};
 use crate::{app::App, text::Fonts, ui_icons::{self as icons, Glyph}, ui_theme::{self as theme, c}};
 
 const HEIGHT: i32 = 228;
 const COLOR_TOP: i32 = 36;
 const COLOR_ROW: i32 = 48;
 
-fn palette_y(p: R, offset: i32) -> i32 { p.y + offset * p.h / HEIGHT }
+fn layout(app: &App) -> ToolPopup {
+    let pen = sidebar_pen_rect(app, app.popup_on_right);
+    ToolPopup::new(app, pen, HEIGHT, COLOR_TOP + COLOR_ROW / 2)
+}
 
 pub fn pen_popup_rect(app: &App) -> R {
-    let w = 264.min(app.screen_w);
-    let h = HEIGHT.min(app.screen_h);
-    let sb = sidebar_rect(app, app.popup_on_right);
-    let x = if app.popup_on_right {
-        sb.x - w - 8
-    } else {
-        sb.x + sb.w + 8
-    };
-    // Open the first row of ink beside the pen, even when the drawer grows.
-    let pen = sidebar_pen_rect(app, app.popup_on_right);
-    let y = pen.y + app.opening_sidebar_shift() + pen.h / 2 - (COLOR_TOP + COLOR_ROW / 2) * h / HEIGHT;
-    R {
-        x: x.clamp(0, (app.screen_w - w).max(0)),
-        y: y.clamp(0, (app.screen_h - h).max(0)),
-        w,
-        h,
-    }
+    layout(app).bounds
 }
 
 // Each whole cell is interactive, including the space around a swatch or a
@@ -36,8 +23,7 @@ fn cells(p: R, count: usize, columns: usize, top: i32, height: i32) -> impl Iter
     (0..count).map(move |i| {
         let column = i % columns;
         let row_y = top + (i / columns) as i32 * height;
-        (i, R { x: edge(column), y: palette_y(p, row_y), w: edge(column + 1) - edge(column),
-            h: palette_y(p, row_y + height) - palette_y(p, row_y) })
+        (i, R { x: edge(column), y: p.y + row_y, w: edge(column + 1) - edge(column), h: height })
     })
 }
 
@@ -50,23 +36,24 @@ fn width_cells(p: R) -> impl Iterator<Item = (usize, R)> {
     cells(p, count, count, 168, 48)
 }
 
-pub(super) fn pen_controls(p: R) -> impl Iterator<Item = (PopupHit, R)> {
-    color_cells(p).map(|(i, r)| (PopupHit::Color(i), r))
-        .chain(width_cells(p).map(|(i, r)| (PopupHit::PenSize(i), r)))
+pub(super) fn pen_controls(app: &App) -> impl Iterator<Item = (PopupHit, R)> {
+    let popup = layout(app);
+    color_cells(popup.content).map(|(i, r)| (PopupHit::Color(i), r))
+        .chain(width_cells(popup.content).map(|(i, r)| (PopupHit::PenSize(i), r)))
+        .map(move |(hit, cell)| (hit, popup.screen_rect(cell)))
 }
 
 pub fn pen_popup_hit(app: &App, x: i32, y: i32) -> Option<PopupHit> {
-    pen_controls(pen_popup_rect(app)).find(|(_, r)| r.contains(x, y)).map(|(hit, _)| hit)
+    pen_controls(app).find(|(_, r)| r.contains(x, y)).map(|(hit, _)| hit)
 }
 
 pub(super) fn draw_pen_popup(app: &App, fonts: &Fonts, ctx: &mut Ctx) {
-    let p = pen_popup_rect(app);
-    draw_fading_popup(app, ctx, p, |ctx| {
+    layout(app).draw(app, ctx, |ctx, p| {
         const NAMES: [&str; crate::app::COLORS.len()] =
             ["红色", "蓝色", "绿色", "黄色", "白色", "青色", "紫色", "黄绿", "橙色", "黑色"];
         let palette = ctx.palette;
         let x = p.x as f32;
-        let y = |offset| palette_y(p, offset) as f32;
+        let y = |offset| (p.y + offset) as f32;
         panel(ctx, p, 13.0, 1.0);
         ctx.text(fonts, "笔色", x + 16.0, y(27), 15.0, c(palette.text));
         let name = NAMES[app.cur_color];

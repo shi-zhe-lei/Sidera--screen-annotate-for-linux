@@ -16,7 +16,6 @@ mod linux {
     use sidera_core::wps::WpsBridge;
 
     use std::collections::HashSet;
-    use std::io::Read;
     use std::time::Duration;
 
     use tiny_skia::Pixmap;
@@ -49,6 +48,13 @@ fn to_logical(rt: &Rt, v: i32) -> i32 {
 }
 
 fn handle_event(rt: &Rt, app: &mut App, ip: &mut Ip, wps: Option<&WpsBridge>, ev: Event) {
+    if let Event::KeyPress(e) | Event::KeyRelease(e) = &ev {
+        if rt.backend.as_any().downcast_ref::<x11::X11Plat>()
+            .is_some_and(|xp| xp.board_close_key(e.detail, e.state, matches!(&ev, Event::KeyPress(_)))) {
+            exit_whiteboard(rt, app, ip, wps);
+            return;
+        }
+    }
     // 屏蔽 X 合成的鼠标事件，避免一次触摸被处理两遍 / 残留笔画
     if let Event::ButtonPress(_) | Event::ButtonRelease(_) | Event::MotionNotify(_) = &ev {
         // 有触摸按下中，或 evdev 触摸启用后（无真实指针则全屏蔽，否则触摸后 400ms 内屏蔽）
@@ -60,6 +66,12 @@ fn handle_event(rt: &Rt, app: &mut App, ip: &mut Ip, wps: Option<&WpsBridge>, ev
         }
     }
     match ev {
+        Event::ClientMessage(e) => {
+            if rt.backend.as_any().downcast_ref::<x11::X11Plat>()
+                .is_some_and(|xp| xp.board_close_message(&e)) {
+                exit_whiteboard(rt, app, ip, wps);
+            }
+        }
         Event::Expose(e) => {
             if e.count == 0 {
                 rt.redraw_full(app);
@@ -81,17 +93,16 @@ fn handle_event(rt: &Rt, app: &mut App, ip: &mut Ip, wps: Option<&WpsBridge>, ev
                 e.detail,
             )
         }
+        Event::EnterNotify(e) => {
+            app.mouse_position = Some((to_logical(rt, e.event_x as i32), to_logical(rt, e.event_y as i32)));
+        }
         Event::MotionNotify(e) => {
             if std::env::var("SIDERA_TRACE").is_ok() {
                 log::info!("[MOTION] ({},{})", e.event_x, e.event_y);
             }
-            on_motion(
-                rt,
-                app,
-                ip,
-                to_logical(rt, e.event_x as i32),
-                to_logical(rt, e.event_y as i32),
-            )
+            let pos = (to_logical(rt, e.event_x as i32), to_logical(rt, e.event_y as i32));
+            app.mouse_position = Some(pos);
+            on_motion(rt, app, ip, pos.0, pos.1)
         }
         Event::ButtonRelease(e) => on_release(
             rt,
@@ -103,6 +114,7 @@ fn handle_event(rt: &Rt, app: &mut App, ip: &mut Ip, wps: Option<&WpsBridge>, ev
             e.detail,
         ),
         Event::LeaveNotify(_) => {
+            app.mouse_position = None;
             if ip.pending_ui.is_some() { on_motion(rt, app, ip, -1, -1); }
         }
         Event::KeyPress(e) => {
@@ -621,20 +633,19 @@ fn run_application() -> Result<(), Box<dyn std::error::Error>> {
         }
 
         // 2. 单实例唤醒
-        if let Some(l) = single.as_ref() {
-            if let Ok((mut c, _)) = l.accept() {
-                let mut buf = [0u8; 16];
-                let _ = c.set_read_timeout(Some(Duration::from_millis(20)));
-                let n = c.read(&mut buf).unwrap_or(0);
-                if &buf[..n] == b"toggle" {
+        if let Some(wake) = single.as_ref().and_then(UnixListener::poll_wake) {
+            match wake {
+                instance::Wake::Toggle => {
                     if app.mode == 0 { switch_to_draw(&rt, &mut app, 1); }
                     else { switch_to_cursor(&rt, &mut app); }
                 }
-                let _ = x11.conn.map_window(win);
-                let _ = xp.raise_overlays();
-                let _ = x11.conn.flush();
-                rt.redraw_full(&app);
+                instance::Wake::Show => notify_relaunch(&rt, &mut app),
+                instance::Wake::Refresh => (),
             }
+            let _ = x11.conn.map_window(win);
+            let _ = xp.raise_overlays();
+            let _ = x11.conn.flush();
+            rt.redraw_full(&app);
         }
 
         while let Some(action) = tray::poll() {

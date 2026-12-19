@@ -1,6 +1,13 @@
 use super::*;
 
 #[test]
+fn alt_f4_accepts_lock_modifiers_but_not_other_shortcuts() {
+    for modifiers in [8, 10, 24, 26] { assert!(board_close_key(62, modifiers)); }
+    for modifiers in [0, 9, 12, 72, 136] { assert!(!board_close_key(62, modifiers)); }
+    assert!(!board_close_key(63, 8));
+}
+
+#[test]
 fn scaling_uses_only_available_protocols() {
     assert_eq!(render_scale(1.25, true, 6), 1.25);
     assert_eq!(render_scale(1.75, false, 4), 2.0);

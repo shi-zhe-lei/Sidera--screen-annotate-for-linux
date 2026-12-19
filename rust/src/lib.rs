@@ -433,6 +433,8 @@ impl Rt {
 
     /// 合并相交脏区；左右工具栏分别刷新，避免动画重绘整屏宽度。
     pub fn flush_dirty(&self, app: &App) {
+        // Hotkeys, touch and popup changes can change the cursor under a stationary mouse.
+        self.backend.set_tool_cursor(cursor::ToolCursor::at(app, app.mouse_position));
         #[cfg(unix)]
         if let Some(window) = &app.settings_ui.window {
             window.paint(self, app);
@@ -507,7 +509,12 @@ fn rect_of(app: &App, r: R, pad: i32) -> Option<IRect> {
     (right > x && bottom > y).then(|| IRect::new(x, y, right - x, bottom - y))
 }
 
+fn whiteboard_input(app: &App) -> bool {
+    app.whiteboard && !app.avoid_active && !app.launch.active() && app.settings_ui.window_size().is_none()
+}
+
 pub fn apply_input_shape(rt: &Rt, app: &App) {
+    rt.backend.set_whiteboard_input(whiteboard_input(app));
     if app.settings_ui.window_size().is_some() {
         rt.set_input_region(&[], false);
         return;
@@ -651,19 +658,23 @@ fn toggle_timer_panel(rt: &Rt, app: &mut App, right: bool) {
     apply_input_shape(rt, app);
 }
 
-/// 当前点是否落在任何 UI 元素上（侧栏/弹窗/更多菜单/设置面板）。
-/// 画笔/橡皮进入这些区域应中断，避免把墨迹画到侧栏底下（半透明侧栏会透出来）。
+fn over_sidebar(app: &App, x: i32, y: i32) -> bool {
+    [false, true].into_iter().any(|right| ui::sidebar_input_rect(app, right).contains(x, y)
+        && !ui::sidebar_hidden_by_stroke(app, right))
+}
+
+/// 悬停和起笔时，只有可见的侧栏接收操作。
 pub fn over_ui(app: &App, x: i32, y: i32) -> bool {
+    over_sidebar(app, x, y) || over_fixed_ui(app, x, y)
+}
+
+/// 从画布开始的批注可以穿过侧栏，弹窗和白板底栏仍会阻断笔画。
+fn over_fixed_ui(app: &App, x: i32, y: i32) -> bool {
     if app.show_input_group_prompt { return true; }
     if app.settings_ui.modal() || app.process_block_open { return true; }
     if app.confirm_quit || app.show_diag { return true; }
     if over_timer(app, x, y) { return true; }
     if app.page_picker.is_some() && ui::page_picker_rect(app).contains(x, y) { return true; }
-    for right in [false, true] {
-        if ui::sidebar_input_rect(app, right).contains(x, y) {
-            return true;
-        }
-    }
     if app.pen_popup_visible && ui::pen_popup_rect(app).contains(x, y) {
         return true;
     }
@@ -680,6 +691,21 @@ pub fn over_ui(app: &App, x: i32, y: i32) -> bool {
         return true;
     }
     false
+}
+
+/// The stroke's own dirty rectangle usually covers only a few pixels of
+/// the rail. Repaint the whole affected side once per visibility change.
+fn update_stroke_contacts(rt: &Rt, app: &mut App, update: impl FnOnce(&mut App)) {
+    let before = [false, true].map(|right| ui::sidebar_hidden_by_stroke(app, right));
+    update(app);
+    for (right, hidden) in [false, true].into_iter().zip(before) {
+        if hidden != ui::sidebar_hidden_by_stroke(app, right) {
+            let r = ui::sidebar_input_rect(app, right);
+            rt.redraw_overlay(app, if app.toolbar_ripple.active() {
+                ui::Ripple::bounds(r)
+            } else { r.with_paint_margin() });
+        }
+    }
 }
 
 /// 光标模式下有弹窗/菜单打开时，需要整屏接收一次点击来关闭它。
@@ -713,7 +739,7 @@ pub fn point_input_ok(app: &App, x: i32, y: i32) -> bool {
 }
 
 pub fn switch_to_cursor(rt: &Rt, app: &mut App) {
-    if app.launch.active() { return; }
+    if app.launch.active() || !app.cursor_available() { return; }
     close_all_popups(rt, app);
     if app.floating.is_some() { crate::selection::commit(app); }
     app.set_tool_mode(0);
@@ -953,7 +979,8 @@ pub fn on_scroll(rt: &Rt, app: &mut App, ip: &Ip, x: i32, y: i32, pages: f64) {
     }
     let height = app.sb_height();
     if !app.collapsed && height > app.screen_h && pages.is_finite() && pages != 0.0 &&
-        [false, true].into_iter().any(|right| ui::sidebar_rect(app, right).contains(x, y)) {
+        [false, true].into_iter().any(|right| ui::sidebar_rect(app, right).contains(x, y)
+            && !ui::sidebar_hidden_by_stroke(app, right)) {
         let old_y = app.sidebar_y(height);
         close_all_popups(rt, app);
         let delta = (pages.clamp(-10.0, 10.0) * f64::from(app.sb_btn() + 6)).round() as i32;
@@ -1340,18 +1367,64 @@ fn use_native_settings(force_overlay: bool, force_native: bool) -> bool {
     force_native && !force_overlay
 }
 
-pub fn open_settings(rt: &Rt, app: &mut App) {
-    app.tool_selector.cancel_press();
+fn redraw_settings_ripple(rt: &Rt, app: &App) {
+    if app.settings_ui.window_size().is_some() {
+        rt.redraw_preferences(app, false);
+    } else {
+        // Also covers the smaller process panel if the user switches pages.
+        rt.redraw_overlay(app, ui::Ripple::bounds(ui::settings_rect(app)));
+    }
+}
+
+fn redraw_toolbar_ripple(rt: &Rt, app: &App) {
+    for right in [false, true] {
+        // Cover the previous position too, even if a toolbar was dragged,
+        // resized or folded between frames. Never enlarge the input mask.
+        rt.redraw_overlay(app, ui::Ripple::bounds(ui::sidebar_preview_strip(app, right)));
+    }
+}
+
+fn pulse_settings(rt: &Rt, app: &mut App, now: i64) {
     #[cfg(unix)]
-    if let Some(window) = &app.settings_ui.window {
-        window.raise();
+    if let Some(window) = &app.settings_ui.window { window.raise(); }
+    app.settings_ui.ripple.start(now);
+    redraw_settings_ripple(rt, app);
+}
+
+/// A second normal launch only locates existing UI. It never toggles modes or
+/// opens a settings session, and both outlines use the very same clock.
+pub fn notify_relaunch(rt: &Rt, app: &mut App) {
+    notify_relaunch_at(rt, app, now_ms());
+}
+
+fn notify_relaunch_at(rt: &Rt, app: &mut App, now: i64) {
+    // A double-click can send another activation before the first launch
+    // finishes. Drop it here instead of queuing feedback behind the splash.
+    if app.launch.active() { return; }
+    app.toolbar_ripple.start(now);
+    if app.preferences_visible() && app.settings_ui.closing_at == 0 {
+        pulse_settings(rt, app, now);
+    }
+    redraw_toolbar_ripple(rt, app);
+}
+
+pub fn open_settings(rt: &Rt, app: &mut App) {
+    if app.preferences_visible() {
+        app.settings_ui.closing_at = 0;
+        pulse_settings(rt, app, now_ms());
         return;
     }
+    app.tool_selector.cancel_press();
+    app.settings_ui.ripple = Default::default();
     if std::env::var("SIDERA_TRACE").is_ok() { log::info!("[SETTINGS] 打开"); }
     app.settings_open = true;
     app.settings_page = 0;
+    // Open directly on Appearance without animating from the previous tab.
+    app.settings_ui.tab = settings_state::Tab::Appearance;
+    app.settings_ui.nav_from = app.settings_ui.tab.index() as f32;
+    app.settings_ui.tab_at = 0;
     app.settings_ui.addins_unlocked = false;
-    if app.settings_ui.tab == settings_state::Tab::Addins { app.settings_ui.select(settings_state::Tab::Appearance); }
+    app.settings_ui.developer_unlocked = false;
     app.settings_ui.opened_at = now_ms();
     app.settings_ui.closing_at = 0;
     app.settings_ui.overlay_closing_at = 0;
@@ -1396,10 +1469,7 @@ pub fn open_settings(rt: &Rt, app: &mut App) {
 
 fn apply_slider(app: &mut App, id: ui::SliderId, v: f32) {
     match id {
-        ui::SliderId::Position => {
-            let height = app.sidebar_position_height();
-            app.sb_y=((app.screen_h-height).max(0) as f32*v.clamp(0.0,100.0)/100.0).round() as i32;
-        }
+        ui::SliderId::Position => app.set_sidebar_startup_position(v.round() as u8),
         ui::SliderId::AutoExpand => { app.sidebar_expand_minutes = v.round().clamp(1.0,20.0) as u32; }
         ui::SliderId::Alpha => {
             app.sidebar_alpha = v.round().clamp(30.0, 255.0) as u8;
@@ -1407,6 +1477,7 @@ fn apply_slider(app: &mut App, id: ui::SliderId, v: f32) {
         ui::SliderId::Scale => {
             // Keep exact percent steps stable across pixel rounding and saved settings.
             app.sb_scale = (f64::from(v) * 100.0).round().clamp(50.0, 140.0) / 100.0;
+            app.align_sidebar();
         }
         ui::SliderId::StartupDelay => {
             app.startup_delay = (v.round() as i32).clamp(
@@ -1419,6 +1490,15 @@ fn apply_slider(app: &mut App, id: ui::SliderId, v: f32) {
         }
         ui::SliderId::EraseScale => {
             app.large_erase_scale10 = (v * 10.0).round().clamp(8.0, 25.0) as i32;
+        }
+        ui::SliderId::PenTapTime => {
+            app.pen_tap.max_ms = (v.round() as i64).clamp(app::PenTapSettings::MIN_MS, app::PenTapSettings::MAX_MS);
+        }
+        ui::SliderId::PenTapFinger => {
+            app.pen_tap.finger_px = (v.round() as i32).clamp(0, app::PenTapSettings::MAX_PX);
+        }
+        ui::SliderId::PenTapPointer => {
+            app.pen_tap.pointer_px = (v.round() as i32).clamp(0, app::PenTapSettings::MAX_PX);
         }
         ui::SliderId::PreviewPages => {
             app.preview_cache_pages = v.round().clamp(1.0, 5.0) as i32;
@@ -1561,6 +1641,8 @@ pub fn handle_settings_hit(rt: &Rt, app: &mut App, hit: SetHit) {
         SetHit::Tab(tab) => {
             if tab == Tab::Addins && !app.settings_ui.addins_unlocked {
                 app.settings_ui.show_dialog(Dialog::Addins);
+            } else if tab == Tab::Developer && !app.settings_ui.developer_unlocked {
+                app.settings_ui.show_dialog(Dialog::Developer);
             } else {
                 app.settings_ui.select(tab);
                 app.settings_page = 0;
@@ -1580,6 +1662,13 @@ pub fn handle_settings_hit(rt: &Rt, app: &mut App, hit: SetHit) {
             app.toolbar_icons_only = !old;
             app::save_settings(app);
         }
+        SetHit::PenTapEnabled => {
+            let old = app.pen_tap.enabled;
+            app.settings_ui.begin_toggle(ui::Control::Setting(hit), old);
+            app.pen_tap.enabled = !old;
+            app.settings_page = ui::settings_layout(app).page;
+            app::save_settings(app);
+        }
         SetHit::PreviewCache => {
             let old = app.preview_cache_enabled;
             app.settings_ui.begin_toggle(ui::Control::Setting(hit), old);
@@ -1593,6 +1682,7 @@ pub fn handle_settings_hit(rt: &Rt, app: &mut App, hit: SetHit) {
             app.settings_ui.begin_toggle(ui::Control::Setting(hit), old);
             app.classroom_timer_enabled = !old;
             if !app.classroom_timer_enabled { app.classroom_timer.disable(); }
+            app.align_sidebar();
             app::save_settings(app);
             apply_input_shape(rt, app);
             rt.redraw_full(app);
@@ -1679,6 +1769,11 @@ fn handle_dialog(rt: &Rt, app: &mut App, hit: settings_state::DialogHit) {
         app.settings_ui.overlay_closing_at = now_ms();
     } else if let Some(dialog) = app.settings_ui.dialog.take() {
         match dialog {
+            Dialog::Developer => {
+                app.settings_ui.developer_unlocked = true;
+                app.settings_ui.select(Tab::Developer);
+                app.settings_page = 0;
+            }
             Dialog::Addins => {
                 app.settings_ui.addins_unlocked = true;
                 app.settings_ui.select(Tab::Addins);
@@ -1804,7 +1899,7 @@ fn handle_whiteboard_press(rt: &Rt, app: &mut App, ip: &mut Ip, x: i32, y: i32, 
     if over_timer(app, x, y) { return false; }
     if (app.pen_popup_visible && ui::pen_popup_rect(app).contains(x,y))
         || (app.eraser_popup_visible && ui::eraser_popup_rect(app).contains(x,y))
-        || [false,true].into_iter().any(|side| ui::sidebar_input_rect(app,side).contains(x,y)) {
+        || over_sidebar(app, x, y) {
         return false;
     }
     if let Some(control) = ui::whiteboard_hit(app,x,y) {
@@ -1913,8 +2008,7 @@ pub fn on_press(
     if hit.is_none() && over_timer(app, x, y) { return; }
     app.tool_selector.forget_opening_tap();
     if hit.and_then(ui::Control::tool_segment).is_none() && !app.settings_open && !app.confirm_quit && !app.show_diag
-        && ui::sidebar_animating(app) && [false, true].into_iter()
-        .any(|right| ui::sidebar_input_rect(app, right).contains(x, y)) { return; }
+        && ui::sidebar_animating(app) && over_sidebar(app, x, y) { return; }
     if let Some(control) = hit {
         if button != 1 || !ui::control_enabled(app, control) { return; }
         if let ui::Control::Setting(SetHit::InspectorPage(delta))=control {
@@ -2094,6 +2188,13 @@ fn activate_press(
                     }
                 }
                 PopupHit::ClearAll => clear_drawing(rt, app),
+                PopupHit::DiscardCleared => {
+                    // The current page is already blank. Drop its only restore
+                    // snapshot directly without reading it back or clearing again.
+                    close_all_popups(rt, app);
+                    app.clear_history.clear();
+                    finish_clear(rt, app);
+                }
                 _ => {}
             }
         }
@@ -2115,7 +2216,7 @@ fn activate_press(
     }
     for right in [false, true] {
         let sb = ui::sidebar_rect(app, right);
-        if sb.contains(x, y) {
+        if sb.contains(x, y) && !ui::sidebar_hidden_by_stroke(app, right) {
             // UI releases are left-button only, so right/wheel presses must
             // never start a drag that their matching release cannot finish.
             if button != 1 { return; }
@@ -2124,8 +2225,7 @@ fn activate_press(
             app.press = None;
             ip.dragging = true;
             ip.moved = false;
-            if sb.h <= app.screen_h { app.sb_y = sb.y; }
-            ip.drag_start_y = app.sb_y;
+            ip.drag_start_y = sb.y;
             ip.drag_mouse_y0 = y;
             ip.collapse_press = app.collapsed;
             set_sidebar_drag_feedback(rt, app, Some(ui::SidebarDragFeedback {
@@ -2150,14 +2250,19 @@ fn activate_press(
         if over_ui(app, x, y) {
             return;
         }
+        if app.pen_preview.is_some() { return; }
+        if app.pen_popup_visible && app.mode == 1 && button == 1 && app.t_prev_pos.is_empty() {
+            app.pen_preview = paint::PenPreview::new(app, (x, y), None, false);
+        }
         close_all_popups(rt, app);
-        app.begin_undo();
-        let restore_was_visible = app.can_restore_cleared();
+        if app.pen_preview.is_none() { app.begin_undo(); }
         ip.stroke_skipped = false;
-        app.is_drawing = true;
-        app.last_pt = (x, y);
-        app.stroke_start_ms = now_ms();
-        app.last_pen_w = app.timed_pen_width();
+        update_stroke_contacts(rt, app, |app| {
+            app.is_drawing = true;
+            app.last_pt = (x, y);
+            app.stroke_start_ms = now_ms();
+            app.last_pen_w = app.timed_pen_width();
+        });
         let w;
         if app.mode == 2 {
             w = app.eraser_width();
@@ -2168,11 +2273,6 @@ fn activate_press(
             paint::stroke_tapered(app, (x, y), (x, y), w, w);
         }
         let _ = button;
-        if restore_was_visible && !app.can_restore_cleared() {
-            for right in [false, true] {
-                rt.redraw_control(app, ui::Control::Sidebar(Btn::Clear, right));
-            }
-        }
         rt.redraw(
             app,
             R {
@@ -2187,11 +2287,15 @@ fn activate_press(
 
 pub fn clear_drawing(rt: &Rt, app: &mut App) {
     close_all_popups(rt, app);
-    // Clearing desktop annotations ends drawing; a whiteboard remains ready to write.
     app.remember_before_clear();
     app.is_drawing = false;
     app.reset_palm_gesture();
     app.clear_current_strokes();
+    finish_clear(rt, app);
+}
+
+// Clearing desktop annotations ends drawing; a whiteboard remains ready to write.
+fn finish_clear(rt: &Rt, app: &mut App) {
     if app.whiteboard {
         if let Some(coord) = app.coord.as_mut() { coord.editing = false; }
         app.set_tool_mode(1);
@@ -2203,6 +2307,17 @@ pub fn clear_drawing(rt: &Rt, app: &mut App) {
     }
     apply_input_shape(rt, app);
     rt.redraw_full(app);
+}
+
+/// Alt+F4 is a close request, never a toggle. A queued repeat after the
+/// first close must not reopen the board or reach the presentation controls.
+pub fn exit_whiteboard(rt: &Rt, app: &mut App, ip: &mut Ip, wps: Option<&WpsBridge>) {
+    if !whiteboard_input(app) || app.settings_open || app.confirm_quit
+        || app.show_diag || app.show_input_group_prompt || app.process_block_open {
+        return;
+    }
+    reset_input(app, ip);
+    handle_btn(rt, app, wps, Btn::Whiteboard, false);
 }
 
 pub fn handle_btn(rt: &Rt, app: &mut App, wps: Option<&WpsBridge>, k: Btn, right: bool) {
@@ -2244,7 +2359,10 @@ pub fn handle_btn(rt: &Rt, app: &mut App, wps: Option<&WpsBridge>, k: Btn, right
         }
         Btn::Clear => clear_drawing(rt, app),
         Btn::Restore => {
-            if app.restore_cleared() {
+            if !app.restore_cleared() { return; }
+            if app.mode == 0 {
+                switch_to_draw(rt, app, 1);
+            } else {
                 app.drawing_tools.set_expanded(true);
                 rt.redraw_full(app);
                 apply_input_shape(rt, app);
@@ -2283,6 +2401,27 @@ fn redraw_tool_tracks(rt: &Rt, app: &App) {
     for right in [false, true] {
         rt.redraw(app, ui::tool_track_rect(app, right).with_paint_margin());
     }
+}
+
+/// Once the contact leaves the tap radius, even a loop returning to the
+/// origin is ink. A stationary hold is an intentional dot.
+fn update_pen_preview(rt: &Rt, app: &mut App, at: Option<(i32, i32)>, released: bool) {
+    let Some(preview) = &app.pen_preview else { return };
+    let mut dirty = preview.bounds;
+    if now_ms() - app.stroke_start_ms > app.pen_tap.max_ms || at.is_some_and(|p| preview.moved(p)) {
+        let last = preview.touch.and_then(|id| app.t_prev_pos.get(&id).copied()).unwrap_or(app.last_pt);
+        paint::confirm_pen_preview(app);
+        // A backend may coalesce a quick stroke into just press and release.
+        if let Some(p) = at.filter(|&p| released && p != last) {
+            paint::stroke_tapered(app, last, p, app.last_pen_w, app.timed_pen_width());
+            dirty = gesture::union(Some(dirty), gesture::dirty_of(last, p, app.pen_width()));
+        }
+    } else if released {
+        app.pen_preview = None;
+    } else {
+        return;
+    }
+    rt.redraw(app, dirty);
 }
 
 pub fn on_motion(rt: &Rt, app: &mut App, ip: &mut Ip, x: i32, y: i32) {
@@ -2538,16 +2677,20 @@ pub fn on_motion(rt: &Rt, app: &mut App, ip: &mut Ip, x: i32, y: i32) {
     } else {
         app.timed_pen_width()
     };
-    // 笔尖在 UI 上：暂停本笔画（不画、不动 last_pt），出了 UI 再续
-    if over_ui(app, x, y) {
+    let prev = app.last_pt;
+    let prev_w = app.last_pen_w;
+    update_stroke_contacts(rt, app, |app| {
+        app.last_pt = cur;
+        app.last_pen_w = w;
+    });
+    if over_fixed_ui(app, x, y) {
         ip.stroke_skipped = true;
         return;
     }
+    update_pen_preview(rt, app, Some(cur), false);
     if ip.stroke_skipped {
-        // 刚从 UI 出来：从当前点新起一段（避免跨侧栏拉一条线）
+        // 从弹窗或白板底栏出来后重新起笔，避免跨过控件连线。
         ip.stroke_skipped = false;
-        app.last_pen_w = w;
-        app.last_pt = cur;
         if erase {
             paint::stroke_segment(app, cur, cur, true, w);
         } else {
@@ -2564,15 +2707,12 @@ pub fn on_motion(rt: &Rt, app: &mut App, ip: &mut Ip, x: i32, y: i32) {
         );
         return;
     }
-    let prev = app.last_pt;
     if erase {
         paint::stroke_segment(app, prev, cur, true, w);
     } else {
         // 增量绘制本段（前一宽度→当前宽度），O(1)，不再重建整条笔迹
-        paint::stroke_tapered(app, prev, cur, app.last_pen_w, w);
+        paint::stroke_tapered(app, prev, cur, prev_w, w);
     }
-    app.last_pen_w = w;
-    app.last_pt = cur;
     let x1 = prev.0.min(cur.0) - w;
     let y1 = prev.1.min(cur.1) - w;
     let x2 = prev.0.max(cur.0) + w;
@@ -2720,7 +2860,12 @@ pub fn on_release(rt: &Rt, app: &mut App, ip: &mut Ip, wps: Option<&WpsBridge>, 
         rt.redraw_full(app);
     }
     if app.is_drawing {
-        app.is_drawing = false;
+        if app.pen_preview.is_some() {
+            if button != 1 { return; }
+            let end = (!ip.stroke_skipped && !over_fixed_ui(app, x, y)).then_some((x, y));
+            update_pen_preview(rt, app, end, true);
+        }
+        update_stroke_contacts(rt, app, |app| app.is_drawing = false);
         paint::commit_stroke(app);
         let w = if app.mode == 2 {
             app.eraser_width()
@@ -2754,8 +2899,7 @@ pub fn on_release(rt: &Rt, app: &mut App, ip: &mut Ip, wps: Option<&WpsBridge>, 
     }
 }
 
-/// 触摸事件（X11 与 Wayland 共用）
-pub fn cancel_input(rt: &Rt, app: &mut App, ip: &mut Ip) {
+fn reset_input(app: &mut App, ip: &mut Ip) {
     if let Some((page, _, before)) = ip.wb_before {
         if app.whiteboard && page == app.current_slide && app.coord.is_some_and(|g| g.editing) {
             app.coord = Some(before);
@@ -2771,7 +2915,13 @@ pub fn cancel_input(rt: &Rt, app: &mut App, ip: &mut Ip) {
     app.press = None;
     app.sidebar_drag = None;
     app.tool_selector.cancel_press();
-    *ip = Ip::default();
+    // Device capabilities outlive the gesture being cancelled.
+    *ip = Ip { evdev_touch: ip.evdev_touch, ignore_core_pointer: ip.ignore_core_pointer,
+        last_touch_ms: ip.last_touch_ms, ..Ip::default() };
+}
+
+pub fn cancel_input(rt: &Rt, app: &mut App, ip: &mut Ip) {
+    reset_input(app, ip);
     apply_input_shape(rt, app);
     rt.redraw_full(app);
 }
@@ -2788,7 +2938,22 @@ pub fn handle_touch(
     kind: TouchKind,
     diameter: f64,
 ) {
+    handle_contact(rt, app, ip, wps, id, x, y, kind, diameter, false);
+}
+
+/// Backends with explicit stylus identification use the pointer tolerance
+/// while preserving touch ownership and palm detection.
+pub fn handle_contact(
+    rt: &Rt, app: &mut App, ip: &mut Ip, wps: Option<&WpsBridge>,
+    id: i32, x: i32, y: i32, kind: TouchKind, diameter: f64, stylus: bool,
+) {
     ip.last_touch_ms = now_ms();
+    // A page/tool switch can discard the preview while the finger is still
+    // down. Its remaining updates must not start a new stroke on the next page.
+    if app.cancelled_pen_touch == Some(id) {
+        if kind == TouchKind::Update { return; }
+        app.cancelled_pen_touch = None;
+    }
     if kind != TouchKind::End {
         ip.last_touch_pos = (x, y);
     }
@@ -2831,13 +2996,16 @@ pub fn handle_touch(
                     set_sidebar_drag_feedback(rt, app, None);
                     on_press(rt, app, ip, wps, x, y, 1);
                 }
-            } else {
-                ip.touch_over_ui.insert(id, false);
-                close_all_popups(rt, app);
-                if let Some(r) = gesture::touch_event(app, id, x, y, TouchKind::Begin, diameter) {
-                    rt.redraw(app, r);
-                }
+                return;
             }
+            ip.touch_over_ui.insert(id, false);
+            if app.pen_popup_visible && app.mode == 1 && !app.is_drawing && app.t_prev_pos.is_empty()
+                && diameter < app.large_touch_threshold {
+                app.pen_preview = paint::PenPreview::new(app, (x, y), Some(id), stylus);
+            } else if app.is_drawing {
+                paint::confirm_pen_preview(app);
+            }
+            close_all_popups(rt, app);
         }
         TouchKind::Update => {
             if ip.rejected_touch.contains(&id) { return; }
@@ -2849,12 +3017,14 @@ pub fn handle_touch(
             if ip.touch_over_ui.get(&id).copied().unwrap_or(false) {
                 return;
             }
-            if over_ui(app, x, y) {
-                app.reset_palm_gesture();
+            if over_fixed_ui(app, x, y) {
+                let dirty = app.pen_preview.take().map(|p| p.bounds);
+                update_stroke_contacts(rt, app, App::reset_palm_gesture);
+                if let Some(r) = dirty { rt.redraw(app, r); }
                 return;
             }
-            if let Some(r) = gesture::touch_event(app, id, x, y, TouchKind::Update, diameter) {
-                rt.redraw(app, r);
+            if app.pen_preview.as_ref().is_some_and(|p| p.touch == Some(id)) && diameter < app.large_touch_threshold {
+                update_pen_preview(rt, app, Some((x, y)), false);
             }
         }
         TouchKind::End => {
@@ -2869,14 +3039,22 @@ pub fn handle_touch(
                 }
                 return;
             }
-            if let Some(r) = gesture::touch_event(app, id, x, y, TouchKind::End, 0.0) {
-                rt.redraw(app, r);
+            if app.pen_preview.as_ref().is_some_and(|p| p.touch == Some(id)) {
+                let end = (!over_fixed_ui(app, x, y)).then_some((x, y));
+                update_pen_preview(rt, app, end, true);
             }
         }
     }
+    let diameter = if kind == TouchKind::End { 0.0 } else { diameter };
+    update_stroke_contacts(rt, app, |app| {
+        if let Some(r) = gesture::touch_event(app, id, x, y, kind, diameter) {
+            rt.redraw(app, r);
+        }
+    });
 }
 
 pub struct Timers {
+    undo_available: bool,
     last_wps: Instant,
     unlinked_wps_fullscreen: bool,
     last_foreground: Instant,
@@ -2887,6 +3065,7 @@ pub struct Timers {
 impl Timers {
     pub fn new() -> Self {
         Timers {
+            undo_available: false,
             last_wps: Instant::now() - Duration::from_secs(10),
             unlinked_wps_fullscreen: false,
             last_foreground: Instant::now() - Duration::from_secs(10),
@@ -2971,6 +3150,9 @@ fn tick_launch(rt: &Rt, app: &mut App, bridge: Option<&WpsBridge>, connected: bo
     // poll_wps has completed a real service setup attempt before this call.
     let report_changed = app.launch.report_link(link, now);
     let frame_changed = app.launch.advance_at(now);
+    // A presentation can add a page counter while the startup card is up.
+    // Sample the final height once, before either toolbar is visible.
+    if old_reveal == 0.0 && app.launch.reveal() > 0.0 { app.align_sidebar(); }
     let card = ui::launch_rect(app);
     if old_alpha != app.launch.panel_alpha() { rt.redraw(app, card); }
     else if (report_changed || frame_changed) && old_alpha > 0.0 {
@@ -3118,8 +3300,7 @@ fn wake_toolbar(rt: &Rt, app: &mut App) {
 }
 
 fn wake_toolbar_at(rt: &Rt, app: &mut App, x: i32, y: i32) {
-    if app.fade_toolbar_during_show && [false, true].into_iter()
-        .any(|right| ui::sidebar_input_rect(app, right).contains(x, y)) {
+    if app.fade_toolbar_during_show && over_sidebar(app, x, y) {
         wake_toolbar(rt, app);
     }
 }
@@ -3132,6 +3313,7 @@ fn tick_toolbar_fade(rt: &Rt, app: &mut App, ip: &Ip, showing: bool, now: Instan
 
 pub fn tick_shared(rt: &Rt, app: &mut App, ip: &mut Ip,
     wps_bridge: Option<&WpsBridge>, update: &WpsUpdate, t: &mut Timers, system_dark: bool) {
+    update_pen_preview(rt, app, None, false);
     // WPS presentation is reported by the add-in on Wayland (where there is
     // no X11 fullscreen state) and by fullscreen detection on X11/Windows.
     let presenting = app.wps_fullscreen || wps_bridge.is_some_and(|w| w.showing());
@@ -3151,6 +3333,12 @@ pub fn tick_shared(rt: &Rt, app: &mut App, ip: &mut Ip,
         rt.redraw_preferences(app, app.previewing_sidebars());
     }
     let now=now_ms();
+    if app.toolbar_ripple.advance(now) {
+        redraw_toolbar_ripple(rt, app);
+    }
+    if app.settings_ui.ripple.advance(now) && app.preferences_visible() {
+        redraw_settings_ripple(rt, app);
+    }
     if app.settings_ui.animating() && now-app.settings_ui.last_frame>=16 {
         app.settings_ui.last_frame=now;
         if app.settings_ui.window_size().is_some() {
@@ -3448,6 +3636,19 @@ pub fn tick_shared(rt: &Rt, app: &mut App, ip: &mut Ip,
     tick_toolbar_fade(rt, app, ip, linked_show || t.unlinked_wps_fullscreen, presentation_frame);
     if app.tool_selector.advance_at(presentation_frame) && !ui::sidebar_animating(app) {
         redraw_tool_tracks(rt, app);
+    }
+    // Sample after all ink changes, including touch, delayed pen confirmation
+    // and undo. The other sidebar buttons stay live throughout the transition.
+    // Strokes normally dirty the canvas alone. Repaint both rails on the
+    // first undoable change, even when the Restore layout stays the same.
+    let undo_available = app.can_undo();
+    let actions_changed = app.advance_restore_at(presentation_frame) || t.undo_available != undo_available;
+    t.undo_available = undo_available;
+    if actions_changed && app.drawing_tools.expanded()
+        && !app.collapsed && !app.avoid_active && !ui::sidebar_animating(app) {
+        for right in [false, true] {
+            rt.redraw(app, ui::drawing_actions_rect(app, right).with_paint_margin());
+        }
     }
     app.presentation_transition.set_action_at(action, presentation_frame);
     if app.presentation_transition.advance_at(presentation_frame)

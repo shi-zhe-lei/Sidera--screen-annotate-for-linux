@@ -10,6 +10,9 @@ use tiny_skia::{
 use crate::app::App;
 #[path = "ui/classroom_timer.rs"]
 mod classroom_timer;
+#[path = "ui/ripple.rs"]
+mod ripple;
+pub(crate) use ripple::Ripple;
 pub(crate) use classroom_timer::{display_region as timer_display_region, panel_region as timer_panel_region};
 use crate::text::Fonts;
 use crate::ui_icons::{self as icons, Glyph};
@@ -69,6 +72,7 @@ pub enum PopupHit {
     PenSize(usize),
     EraserSize(usize),
     ClearAll,
+    DiscardCleared,
 }
 
 
@@ -89,6 +93,7 @@ pub enum SetHit {
     FadeToolbarDuringShow,
     ToolbarIconsOnly,
     PreviewCache,
+    PenTapEnabled,
     WpsRemove,
     WpsRegister,
     ProcessBlock,
@@ -110,19 +115,25 @@ pub enum SliderId {
     StartupDelay,
     Threshold,
     EraseScale,
+    PenTapTime,
+    PenTapFinger,
+    PenTapPointer,
     PreviewPages,
 }
 
 impl SliderId {
     pub fn default_value(self) -> f32 {
         match self {
-            Self::Position => crate::app::DEFAULT_SIDEBAR_POSITION,
+            Self::Position => crate::app::DEFAULT_SIDEBAR_POSITION as f32,
             Self::AutoExpand => crate::app::DEFAULT_SIDEBAR_EXPAND_MINUTES as f32,
             Self::Alpha => crate::app::DEFAULT_SIDEBAR_ALPHA as f32,
             Self::Scale => crate::app::DEFAULT_SB_SCALE as f32,
             Self::StartupDelay => crate::app::DEFAULT_STARTUP_DELAY as f32,
             Self::Threshold => crate::app::DEFAULT_LARGE_TOUCH_THRESHOLD as f32,
             Self::EraseScale => crate::app::DEFAULT_LARGE_ERASE_SCALE10 as f32 / 10.0,
+            Self::PenTapTime => crate::app::PenTapSettings::default().max_ms as f32,
+            Self::PenTapFinger => crate::app::PenTapSettings::default().finger_px as f32,
+            Self::PenTapPointer => crate::app::PenTapSettings::default().pointer_px as f32,
             Self::PreviewPages => 3.0,
         }
     }
@@ -193,8 +204,16 @@ pub fn control_enabled(app: &App, control: Control) -> bool {
         return (delta < 0 && l.page > 0) || (delta > 0 && l.page + 1 < l.pages);
     }
     if matches!(control, Control::PageCount(_)) { return app.page_picker_context().is_some(); }
+    if matches!(control, Control::Sidebar(Btn::Cursor, _)) { return app.cursor_available(); }
     if matches!(control, Control::Sidebar(Btn::Prev, _)) { return app.whiteboard || !app.wps_at_show_start; }
     if matches!(control, Control::Sidebar(Btn::Restore, _)) { return app.can_restore_cleared(); }
+    // A second tap on a still-visible Restore must never clear the recovered ink.
+    if let Control::Sidebar(button @ (Btn::Clear | Btn::Undo), _) = control {
+        if app.merged_restore() || (button == Btn::Undo && !app.can_undo()) { return false; }
+        if let Some(frame) = app.restore_transition.frame() {
+            if frame.joined > 0.5 || (button == Btn::Clear && frame.restore > 0.3) { return false; }
+        }
+    }
     if matches!(control, Control::Sidebar(Btn::ClassroomTimer, _)) { return app.classroom_timer_enabled; }
     if matches!(control, Control::Timer(
         crate::classroom_timer::Action::Preset(_) | crate::classroom_timer::Action::AdjustMinutes(_)
@@ -310,10 +329,10 @@ pub fn control_rect(app: &App, control: Control) -> Option<R> {
         Control::Slider(id) if app.settings_open => settings_sliders(app).into_iter().find(|s| s.id == id).map(|s| s.hit),
         Control::Whiteboard(hit) => whiteboard::control_bounds(app, hit),
         Control::Popup(hit @ (PopupHit::Color(_) | PopupHit::PenSize(_))) if app.pen_popup_visible => {
-            pen_controls(pen_popup_rect(app)).find(|(key, _)| *key == hit).map(|(_, r)| r)
+            pen_controls(app).find(|(key, _)| *key == hit).map(|(_, r)| r)
         }
-        Control::Popup(hit @ (PopupHit::EraserSize(_) | PopupHit::ClearAll)) if app.eraser_popup_visible => {
-            eraser_controls(eraser_popup_rect(app)).find(|(key, _)| *key == hit).map(|(_, r)| r)
+        Control::Popup(hit @ (PopupHit::EraserSize(_) | PopupHit::ClearAll | PopupHit::DiscardCleared)) if app.eraser_popup_visible => {
+            eraser_controls(app).find(|(key, _)| *key == hit).map(|(_, r)| r)
         }
         Control::Confirm(hit) if app.confirm_quit => {
             confirm_controls(app).into_iter().find(|(h,_)|*h==hit).map(|(_,r)|r)
@@ -360,6 +379,7 @@ fn draw_press_overlay(ctx: &mut Ctx, r: R, radius: f32, ink: u32) {
 #[derive(Clone, Copy, Debug)]
 pub struct SliderDef {
     pub id: SliderId,
+    pub row: R,
     pub track: R, // 轨道（画 + 取值映射）
     pub hit: R,   // 轨道命中区域；不包含数值和恢复默认按钮
     pub badge: R,
@@ -598,9 +618,10 @@ fn button_surface(app: &App, ctx: &mut Ctx, control: Control, r: R, radius: f32,
     let (fill, border) = if control.pressed(app) && control_enabled(app, control) {
         let p = ctx.palette;
         let ink = match control {
+            Control::Sidebar(Btn::Restore, _) => p.text,
             Control::Sidebar(Btn::Whiteboard, _) if app.whiteboard => p.danger,
             Control::PagePicker(PagePickerHit::Jump) | Control::Whiteboard(WhiteboardControl::Done | WhiteboardControl::SelDone) => p.on_accent,
-            Control::Whiteboard(WhiteboardControl::Delete) => p.danger,
+            Control::Whiteboard(WhiteboardControl::Delete) | Control::Popup(PopupHit::DiscardCleared) => p.danger,
             _ => p.accent,
         };
         let pixel = fill.to_color_u8();
@@ -675,7 +696,6 @@ pub fn sidebar_transition_rect(app: &App, right: bool) -> R {
     R { x: if right { app.screen_w - w } else { 0 }, y, w, h: bottom - y }
 }
 
-#[cfg(unix)]
 pub(crate) fn sidebar_preview_strip(app: &App, right: bool) -> R {
     // Include the widest supported sidebar, so reducing the scale clears its
     // previous footprint. The full height covers every position of the slider.
@@ -692,16 +712,45 @@ pub fn sidebar_input_rect(app: &App, right: bool) -> R {
     else { sidebar_rect(app, right) }
 }
 
+/// Only contacts owned by the canvas can cover a rail. Keep its layout intact
+/// so lifting the last contact restores the same buttons at the same position.
+pub(crate) fn sidebar_hidden_by_stroke(app: &App, right: bool) -> bool {
+    if app.mode == 0 || app.collapsed || app.settings_open
+        || (!app.is_drawing && app.t_prev_pos.is_empty()) {
+        return false;
+    }
+    let rail = sidebar_rect(app, right);
+    let touches = |(x, y): (i32, i32), diameter: i32| {
+        // Even an oversized eraser on a small display hides just its nearer side.
+        if right != (x >= app.screen_w / 2) { return false; }
+        // Use the actual brush footprint, including the edge of a palm eraser.
+        let dx = x.abs_diff(x.clamp(rail.x, rail.x + rail.w)) as f32;
+        let dy = y.abs_diff(y.clamp(rail.y, rail.y + rail.h)) as f32;
+        dx * dx + dy * dy <= (diameter as f32 * 0.5).powi(2)
+    };
+    if app.is_drawing {
+        let diameter = if app.mode == 2 { app.eraser_width() } else { app.last_pen_w };
+        if touches(app.last_pt, diameter) { return true; }
+    }
+    app.t_prev_pos.iter().any(|(id, &point)| {
+        let diameter = if app.mode == 2 { app.eraser_width() }
+            else if app.t_palm_latched { app.palm_erase_w }
+            else { app.t_pen_w.get(id).copied().unwrap_or_else(|| app.pen_width()) };
+        touches(point, diameter)
+    })
+}
+
 fn sidebar_control_at(app: &App, x: i32, y: i32) -> Option<Control> {
     if app.avoid_active || app.sidebar_anim_start.is_some() || y < 0 || y >= app.screen_h { return None; }
     for right in [false, true] {
         let sb = sidebar_rect(app, right);
-        if !sb.contains(x, y) { continue; }
+        if !sb.contains(x, y) || sidebar_hidden_by_stroke(app, right) { continue; }
         if app.collapsed { return Some(Control::Sidebar(Btn::Collapse, right)); }
         // Keep the side gutters and both end grips available for dragging.
         if x < sb.x + 4 || x >= sb.x + sb.w - 4 { return None; }
         if let Some(button) = app.tool_selector.anchored_button(app.mode, right, x, y) {
-            return Some(Control::Sidebar(button, right));
+            let control = Control::Sidebar(button, right);
+            return control_enabled(app, control).then_some(control);
         }
         let opening = app.drawing_tools.animating();
         let buttons = expanded_sidebar_buttons(app, right).into_iter()
@@ -737,7 +786,7 @@ pub fn sidebar_buttons(app: &App, right: bool) -> Vec<(Btn, R)> {
 fn sidebar_pen_rect(app: &App, right: bool) -> R {
     let sb = expanded_sidebar_rect(app, right);
     let btn = app.sb_btn();
-    let slot = if app.whiteboard { 1 } else { 2 };
+    let slot = app.sidebar_pen_slot();
     R { x: sb.x + (sb.w - btn) / 2, y: sb.y + 12 + slot * (btn + 6), w: btn, h: btn }
 }
 
@@ -751,7 +800,8 @@ fn tool_segments(app: &App, right: bool) -> [(Btn, R); 3] {
 const TOOL_TRACK_INSET: i32 = 3;
 
 pub(crate) fn tool_track_rect(app: &App, right: bool) -> R {
-    let [(_, first), (_, pen), _] = tool_segments(app, right);
+    let [(_, cursor), (_, pen), _] = tool_segments(app, right);
+    let first = if app.cursor_available() { cursor } else { pen };
     // The visual well sits just inside the key faces. The full touch slots and
     // the drag gutters still use the original sidebar geometry.
     R { x: first.x + 1, y: first.y + 1, w: first.w - 2,
@@ -763,8 +813,9 @@ pub(crate) fn tool_track_hit(app: &App, right: bool, x: i32, y: i32) -> Option<(
     if side != right { return None; }
     let pen = sidebar_pen_rect(app, right);
     let position = 1.0 + (y - (pen.y + pen.h / 2)) as f32 / (pen.h + 6) as f32;
+    let first = if app.cursor_available() { 0.0 } else { 1.0 };
     let last = if app.eraser_row_height() == pen.h + 6 { 2.0 } else { 1.0 };
-    Some((button, position.clamp(0.0, last)))
+    Some((button, position.clamp(first, last)))
 }
 
 fn expanded_sidebar_buttons(app: &App, right: bool) -> Vec<(Btn, R)> {
@@ -773,7 +824,8 @@ fn expanded_sidebar_buttons(app: &App, right: bool) -> Vec<(Btn, R)> {
     let mut v = Vec::with_capacity(11);
     if !app.whiteboard { v.push((Btn::Collapse, R { y: pen.y - 2 * step, ..pen })); }
     let [cursor, pen_button, eraser] = tool_segments(app, right);
-    v.extend([cursor, pen_button]);
+    if app.cursor_available() { v.push(cursor); }
+    v.push(pen_button);
     if app.eraser_row_height() == step { v.push(eraser); }
     v.extend(drawing_tool_buttons(app, right).filter(|(_, _, height)| *height == step)
         .map(|(button, rect, _)| (button, rect)));
@@ -796,17 +848,24 @@ fn navigation_top(app: &App, pen: R) -> i32 {
     pen.y + pen.h + 6 + app.drawing_tools_height() + if app.sidebar_page_space() > 0 { 4 } else { 0 }
 }
 
-fn drawing_tool_buttons(app: &App, right: bool) -> impl Iterator<Item = (Btn, R, i32)> {
+pub(crate) fn drawing_actions_rect(app: &App, right: bool) -> R {
     let pen = sidebar_pen_rect(app, right);
     let tools = app.eraser_row_height();
+    R { y: pen.y + pen.h + 6 + tools, h: pen.h + tools, ..pen }
+}
+
+fn drawing_tool_buttons(app: &App, right: bool) -> impl Iterator<Item = (Btn, R, i32)> {
+    let area = drawing_actions_rect(app, right);
+    let slot = R { h: area.w, ..area };
+    let tools = app.eraser_row_height();
     let action = app.clear_row_height();
-    let y = pen.y + pen.h + 6 + tools;
+    let merged = app.merged_restore();
     // A page switch can leave the old slot on screen until the finger lifts.
     // Only the page owning the snapshot gets a Restore control.
     let button = if app.can_restore_cleared() { Some(Btn::Restore) }
         else if app.drawing_tools.expanded() || tools > 0 { Some(Btn::Clear) } else { None };
-    [button.map(|b| (b, R { y, ..pen }, action)),
-        Some((Btn::Undo, R { y: y + action, ..pen }, tools))].into_iter().flatten()
+    [button.map(|b| (b, if merged { area } else { slot }, action)),
+        (!merged).then_some((Btn::Undo, R { y: slot.y + action, ..slot }, tools))].into_iter().flatten()
 }
 
 pub fn sidebar_page_rect(app: &App, right: bool) -> R {
@@ -906,6 +965,57 @@ pub fn page_picker_hit(app: &App, x: i32, y: i32) -> Option<PagePickerHit> {
     [PagePickerHit::Wheel, PagePickerHit::Input, PagePickerHit::Thumb,
      PagePickerHit::Cancel, PagePickerHit::Jump].into_iter()
         .find(|hit| page_picker_control_rect(app, *hit).contains(x, y))
+}
+
+// Lay out both side palettes at 100%. Paint directly at the combined toolbar
+// and device scale, but keep input and damage rectangles in screen coordinates.
+struct ToolPopup {
+    bounds: R,
+    content: R,
+    scale: f32,
+}
+
+impl ToolPopup {
+    fn new(app: &App, button: R, height: i32, first_row_center: i32) -> Self {
+        const WIDTH: i32 = 264;
+        const GAP: i32 = 8;
+        let right = app.popup_on_right;
+        let rail = sidebar_rect(app, right);
+        let space = if right { rail.x } else { app.screen_w - rail.x - rail.w };
+        let scale = (app.sb_scale as f32)
+            .min((space - GAP).max(1) as f32 / WIDTH as f32)
+            .min(app.screen_h.max(1) as f32 / height as f32);
+        let scaled = |value: i32| (value as f32 * scale).round() as i32;
+        let w = scaled(WIDTH).max(1);
+        let h = scaled(height).max(1);
+        let x = if right { rail.x - w - GAP } else { rail.x + rail.w + GAP };
+        let y = button.y + app.opening_sidebar_shift() + button.h / 2 - scaled(first_row_center);
+        Self {
+            bounds: R {
+                x: x.clamp(0, (app.screen_w - w).max(0)),
+                y: y.clamp(0, (app.screen_h - h).max(0)),
+                w, h,
+            },
+            content: R { x: 0, y: 0, w: WIDTH, h: height },
+            scale,
+        }
+    }
+
+    fn screen_rect(&self, cell: R) -> R {
+        // Round shared edges once so adjacent targets have no gaps or overlaps.
+        let edge = |v: i32| (v as f32 * self.scale).round() as i32;
+        let (x, y) = (edge(cell.x), edge(cell.y));
+        R { x: self.bounds.x + x, y: self.bounds.y + y,
+            w: edge(cell.x + cell.w) - x, h: edge(cell.y + cell.h) - y }
+    }
+
+    fn draw(&self, app: &App, ctx: &mut Ctx, paint: impl FnOnce(&mut Ctx, R)) {
+        draw_fading_popup(app, ctx, self.bounds, |ctx| {
+            let tr = ctx.tr.pre_translate(self.bounds.x as f32, self.bounds.y as f32)
+                .pre_scale(self.scale, self.scale);
+            paint(&mut Ctx { palette: ctx.palette, pm: ctx.pm, tr }, self.content);
+        });
+    }
 }
 
 #[path = "ui/pen_palette.rs"]
@@ -1308,7 +1418,7 @@ fn build_coord_layer(app: &App, fonts: &Fonts, key: CoordLayerKey, coord: crate:
 /// 三个后端都按 `round(x * scale)` 放置上屏的 pixmap。渲染时必须使用同一个
 /// 设备像素原点，否则内容会带上 0~1 像素的亚像素偏移：局部重绘与整屏重绘
 /// 对不齐，表现为点击按钮时整个界面轻微跳动（125%/150% 缩放下最明显）。
-fn region_origin(app: &App, x: i32, y: i32, x2: i32, y2: i32) -> (Transform, u32, u32) {
+pub(crate) fn region_origin(app: &App, x: i32, y: i32, x2: i32, y2: i32) -> (Transform, u32, u32) {
     let sc = app.scale as f32;
     let px0 = (x as f32 * sc).round();
     let py0 = (y as f32 * sc).round();
@@ -1371,10 +1481,13 @@ fn render_region_inner(
     let (tr, pw, ph) = region_origin(app, x, y, x2, y2);
     let mut pm = Pixmap::new(pw, ph)?;
     if app.settings_ui.window_size().is_some() {
-        if app.previewing_sidebars() {
+        if app.previewing_sidebars() || app.toolbar_ripple.active() {
             let mut ctx = Ctx { palette, pm: &mut pm, tr };
-            draw_sidebar(app, fonts, &mut ctx, false, 0.0);
-            draw_sidebar(app, fonts, &mut ctx, true, 0.0);
+            let progress = if app.previewing_sidebars() { 0.0 } else { app.sidebar_retract() };
+            for right in [false, true] {
+                ripple::draw_toolbar(app, &mut ctx, right, progress);
+                draw_sidebar(app, fonts, &mut ctx, right, progress);
+            }
         }
         return Some(pm);
     }
@@ -1439,6 +1552,9 @@ fn render_region_inner(
             None,
         );
     }
+    if let Some(preview) = &app.pen_preview {
+        preview.blit(&mut pm, tr);
+    }
     if app.whiteboard {
         if let Some(sel) = &app.floating {
             let dx = sel.x - ((x as f32) * sc).round() as i32;
@@ -1490,7 +1606,7 @@ fn render_region_inner(
                 app.palm_erase_w
             } as f32;
             for &(cx, cy) in &app.palm_erase_preview {
-                ctx.fill_circle(cx as f32, cy as f32, ew / 2.0, alpha(palette.accent, 28));
+                ctx.fill_circle(cx as f32, cy as f32, ew / 2.0, theme::eraser_fill(palette.accent));
                 let half = (ew / 2.0) as i32;
                 ctx.stroke_round(
                     R {
@@ -1500,7 +1616,7 @@ fn render_region_inner(
                         h: half * 2,
                     },
                     ew / 2.0,
-                    c(palette.accent_line),
+                    c(palette.accent),
                     2.0,
                 );
             }
@@ -1536,6 +1652,8 @@ fn render_region_inner(
         let sidebar_progress = if app.previewing_sidebars() { 0.0 } else { app.sidebar_retract() };
         let opacity = if app.toolbar_can_fade() { app.presentation_fade.opacity() } else { 1.0 };
         for right in [false, true] {
+            if sidebar_hidden_by_stroke(app, right) { continue; }
+            ripple::draw_toolbar(app, &mut ctx, right, sidebar_progress);
             if opacity < 1.0 {
                 draw_with_opacity(app, &mut ctx, sidebar_input_rect(app, right), opacity,
                     |ctx| draw_sidebar(app, fonts, ctx, right, sidebar_progress));
@@ -1565,6 +1683,7 @@ fn render_region_inner(
             draw_diag(app, fonts, &mut ctx);
         }
         crate::settings_panel::draw_overlay(app, fonts, &mut ctx);
+        ripple::draw_settings(app, &mut ctx);
         if app.show_input_group_prompt {
             draw_input_group_prompt(app, fonts, &mut ctx);
         }
@@ -1595,6 +1714,7 @@ pub fn draw_settings_window(
         draw_confirm(app, fonts, &mut ctx);
     }
     crate::settings_panel::draw_overlay(app, fonts, &mut ctx);
+    ripple::draw_settings(app, &mut ctx);
     draw_press_feedback(app, &mut ctx);
 }
 
@@ -1692,10 +1812,17 @@ fn draw_sidebar(app: &App, fonts: &Fonts, ctx: &mut Ctx, right: bool, progress: 
         let mut moving = Ctx { palette: app.palette(), pm: &mut *ctx.pm, tr: ctx.tr.pre_translate(dx, 0.0) };
         draw_sidebar_shell(app, &mut moving, sb, held);
         draw_tool_track(app, fonts, &mut moving, right);
+        let transition = app.restore_transition.frame().filter(|frame|
+            app.drawing_tools.expanded() && !app.drawing_tools.animating()
+            && (frame.joined > 0.0 || app.merged_restore()));
         for (k, r) in expanded_sidebar_buttons(app, right) {
+            if transition.is_some() && matches!(k, Btn::Clear | Btn::Restore | Btn::Undo) { continue; }
             if k.tool_mode().is_none() {
                 draw_btn(app, fonts, &mut moving, k, right, r);
             }
+        }
+        if let Some(frame) = transition {
+            draw_restore_transition(app, fonts, &mut moving, right, frame);
         }
         draw_opening_tools(app, fonts, &mut moving, right);
         draw_sidebar_pages(app, fonts, &mut moving, right);
@@ -1764,17 +1891,22 @@ fn draw_tool_track(app: &App, fonts: &Fonts, ctx: &mut Ctx, right: bool) {
     let track = tool_track_rect(app, right);
     let well = theme::mix(p.surface, p.border, 0.16);
     let segments = tool_segments(app, right);
+    // The selector uses mode numbers (0/1/2) even when the two visible
+    // segments are the pen and eraser. Only translate them for painting.
+    let offset = usize::from(!app.cursor_available());
+    let segments = &segments[offset..];
     let first = segments[0].1;
     let step = first.h + 6;
     let eraser_height = app.eraser_row_height();
-    let position = app.tool_selector.position(app.mode).min(1.0 + eraser_height as f32 / step as f32);
+    let position = app.tool_selector.position(app.mode)
+        .clamp(offset as f32, 1.0 + eraser_height as f32 / step as f32) - offset as f32;
     let pad = TOOL_TRACK_INSET;
     let size = track.w - 2 * pad;
     let thumb = R { x: track.x + pad, y: track.y + pad + (position * (first.h + 6) as f32).round() as i32, w: size, h: size };
     let radius = (size as f32 * 0.42).round();
     surface(ctx, track, radius + pad as f32, c(well), c(p.control_border()));
-    for (index, (_, slot)) in segments[1..].iter().enumerate() {
-        if index == 1 && eraser_height < step { continue; }
+    for (index, (tool, slot)) in segments[1..].iter().enumerate() {
+        if *tool == Btn::Eraser && eraser_height < step { continue; }
         // Only separate the two idle tools. Fade the line as the thumb approaches.
         let opacity = ((position - (index as f32 + 0.5)).abs() - 0.5).clamp(0.0, 1.0);
         if opacity <= 0.0 { continue; }
@@ -1791,7 +1923,7 @@ fn draw_tool_track(app: &App, fonts: &Fonts, ctx: &mut Ctx, right: bool) {
         None => (p.accent, rim),
     };
     surface(ctx, thumb, radius, c(fill), c(rim));
-    for (tool, r) in segments {
+    for &(tool, r) in segments {
         if tool != Btn::Eraser || eraser_height == step { draw_btn(app, fonts, ctx, tool, right, r); }
     }
 }
@@ -1802,7 +1934,7 @@ fn draw_opening_tools(app: &App, fonts: &Fonts, ctx: &mut Ctx, right: bool) {
     let buttons = std::iter::once((eraser, rect, app.eraser_row_height())).chain(drawing_tool_buttons(app, right));
     let scale = app.scale as f32;
     for (button, r, height) in buttons {
-        let step = r.h + 6;
+        let step = app.sb_btn() + 6;
         if height >= step || height * 2 <= step { continue; }
         let reveal = height as f32 / step as f32;
         let opacity = 2.0 * reveal - 1.0;
@@ -1868,16 +2000,66 @@ fn centered_glyph(ctx: &mut Ctx, glyph: Glyph, r: R, size: f32, ink: Color, acce
     icons::draw(ctx, glyph, x, y, size, ink, accent);
 }
 
+fn draw_restore_transition(app: &App, fonts: &Fonts, ctx: &mut Ctx, right: bool, frame: crate::toolbar::RestoreFrame) {
+    let area = drawing_actions_rect(app, right);
+    let top = R { h: area.w + ((area.h - area.w) as f32 * frame.joined).round() as i32, ..area };
+    draw_restore_face(app, fonts, ctx, right, top, frame.restore);
+
+    // Keep the lower edge anchored. Fade out the caption and then the rim
+    // before either can be squeezed into a line.
+    let remaining = 1.0 - frame.joined;
+    let opacity = ((remaining - 0.36) / 0.54).clamp(0.0, 1.0);
+    if opacity == 0.0 { return; }
+    let h = (area.w as f32 * remaining).round() as i32;
+    let lower = R { y: area.y + area.h - h, h, ..area };
+    let p = ctx.palette;
+    let radius = (area.w as f32 * 0.17).min(9.0).min(h as f32 / 2.0);
+    let control = Control::Sidebar(Btn::Undo, right);
+    let (fill, border, ink) = if control_enabled(app, control) {
+        (p.paper, p.control_border(), p.text)
+    } else {
+        (p.disabled_surface, p.disabled_border, p.disabled_ink)
+    };
+    button_surface(app, ctx, control, lower, radius,
+        alpha(fill, (255.0 * opacity) as u8), alpha(border, (255.0 * opacity) as u8));
+    let opacity = ((remaining - 0.60) / 0.38).clamp(0.0, 1.0);
+    if opacity > 0.0 {
+        draw_btn_content(app, fonts, ctx, Btn::Undo, right, lower, alpha(ink, (255.0 * opacity) as u8));
+    }
+}
+
+fn draw_restore_face(app: &App, fonts: &Fonts, ctx: &mut Ctx, right: bool, r: R, restore: f32) {
+    let p = ctx.palette;
+    let w = r.w as f32;
+    let joined = (r.h - r.w) as f32 / (w + 6.0);
+    let radius = (w * 0.17).min(9.0) + w * 0.12 * joined;
+    let action = if app.can_restore_cleared() { Btn::Restore } else { Btn::Clear };
+    button_surface(app, ctx, Control::Sidebar(action, right), r, radius, c(p.paper), c(p.control_border()));
+
+    // Cross the two symbols in sequence so the labels never overprint.
+    if restore < 0.35 {
+        let ink = alpha(theme::mix(p.danger, p.text, 0.30), (255.0 * (1.0 - restore / 0.35)) as u8);
+        draw_btn_content(app, fonts, ctx, Btn::Clear, right, R { h: r.w, ..r }, ink);
+        return;
+    }
+    let opacity = ((restore - 0.35) / 0.33).min(1.0);
+    draw_btn_content(app, fonts, ctx, Btn::Restore, right, r, alpha(p.text, (255.0 * opacity) as u8));
+}
+
 fn draw_btn(app: &App, fonts: &Fonts, ctx: &mut Ctx, k: Btn, right: bool, r: R) {
     let palette = ctx.palette;
     let radius = (r.w as f32 * 0.17).min(9.0);
+    if k == Btn::Restore && r.h > r.w {
+        draw_restore_face(app, fonts, ctx, right, r, 1.0);
+        return;
+    }
     if k == Btn::Exit && !app.whiteboard {
         draw_presentation_button(app, fonts, ctx, right, r, radius);
         return;
     }
     let control = Control::Sidebar(k, right);
     let ink = match k {
-        Btn::Prev if !control_enabled(app, control) => {
+        Btn::Prev | Btn::Undo if !control_enabled(app, control) => {
             surface(ctx, r, radius, c(palette.disabled_surface), c(palette.disabled_border));
             c(palette.disabled_ink)
         }
@@ -1901,6 +2083,10 @@ fn draw_btn(app: &App, fonts: &Fonts, ctx: &mut Ctx, k: Btn, right: bool, r: R) 
             c(if k == Btn::Clear { theme::mix(palette.danger, palette.text, 0.30) } else { palette.text })
         }
     };
+    draw_btn_content(app, fonts, ctx, k, right, r, ink);
+}
+
+fn draw_btn_content(app: &App, fonts: &Fonts, ctx: &mut Ctx, k: Btn, right: bool, r: R, ink: Color) {
     let saved = k == Btn::Screenshot && app.screenshot_feedback.visible();
     let (glyph, caption) = match k {
         Btn::Collapse => (if right { Glyph::CollapseRight } else { Glyph::CollapseLeft }, None),
@@ -1915,12 +2101,19 @@ fn draw_btn(app: &App, fonts: &Fonts, ctx: &mut Ctx, k: Btn, right: bool, r: R) 
         Btn::Whiteboard => (Glyph::Board, Some("白板")),
         Btn::ClassroomTimer => (Glyph::Clock, Some("计时器")),
     };
+    let growth = if k == Btn::Restore { (r.h - r.w) as f32 / (r.w + 6) as f32 } else { 0.0 };
     if let Some(label) = caption.filter(|_| !app.toolbar_icons_only || saved) {
-        let icon_height = if matches!(glyph, Glyph::CloseBoard) { r.h * 2 / 3 } else { r.h * 3 / 5 };
-        let top = R { y: r.y + 1, h: icon_height, ..r };
+        // Only the icon and spacing grow. Both sizes of Restore share the
+        // original caption, font size, colour and pixel snapping.
+        let base = r.h.min(r.w);
+        let icon_h = if matches!(glyph, Glyph::CloseBoard) { base * 2 / 3 } else { base * 3 / 5 };
+        let label_h = base - icon_h - 3;
+        let icon_h = icon_h + (base as f32 * 0.30 * growth).round() as i32;
+        let gap = (base as f32 * 0.06 * growth).round() as i32;
+        let top = R { y: r.y + (r.h - icon_h - gap - label_h) / 2, h: icon_h, ..r };
         let accent = if matches!(glyph, Glyph::BoardColor) { next_board_color(app) } else { ink };
-        centered_glyph(ctx, glyph, top, app.sb_icon() as f32, ink, accent);
-        let bottom = R { y: top.y + top.h, h: r.h - top.h - 3, ..r };
+        centered_glyph(ctx, glyph, top, app.sb_icon() as f32 * (1.0 + 0.10 * growth), ink, accent);
+        let bottom = R { y: top.y + top.h + gap, h: label_h, ..r };
         let nominal = (r.w as f32 * 0.27).min(16.0);
         let fitted = nominal * ((r.w - 2) as f32 / fonts.text_width(label, nominal).max(1.0)).min(1.0);
         ctx.text_center(fonts, bottom, label, fitted, ink);
@@ -1929,7 +2122,7 @@ fn draw_btn(app: &App, fonts: &Fonts, ctx: &mut Ctx, k: Btn, right: bool, r: R) 
     let factor = if k == Btn::Eraser {
         let last = crate::app::ERASER_SIZES.len() - 1;
         0.86 + 0.26 * app.cur_eraser.min(last) as f32 / last as f32
-    } else { 1.0 };
+    } else { 1.0 + 0.18 * growth };
     let accent = if matches!(glyph, Glyph::BoardColor) { next_board_color(app) } else { app.pen_color() };
     centered_glyph(ctx, glyph, r, app.sb_icon() as f32 * factor, ink, accent);
 }
@@ -2019,7 +2212,12 @@ fn draw_page_picker_content(app: &App, fonts: &Fonts, ctx: &mut Ctx) {
     crate::value_input::draw_value(app, fonts, ctx, crate::value_input::Target::Page, input, size, "", &suffix);
     let thumb = page_picker_thumb_rect(app);
     if thumb.h > 0 {
-        surface(ctx, thumb, 8.0, c(palette.surface), c(palette.border));
+        // The cursor row can change the picker's screen position between
+        // pages. Rasterize the rounded preview border in local coordinates
+        // so its fractional-scale antialiasing is independent of that offset.
+        let tr = ctx.tr.pre_translate(thumb.x as f32, thumb.y as f32);
+        let mut local = Ctx { palette, pm: &mut *ctx.pm, tr };
+        surface(&mut local, R { x: 0, y: 0, ..thumb }, 8.0, c(palette.surface), c(palette.border));
         let page = picker.selected();
         match picker.source {
             crate::page_picker::Source::Whiteboard => {
@@ -2381,10 +2579,60 @@ mod tests {
     }
 
     #[test]
+    fn merged_restore_keeps_the_compact_caption_at_native_resolution() {
+        let fonts = Fonts::load();
+        let app = App::new(Pixmap::new(640, 480).unwrap(), 640, 480);
+        let w = app.sb_btn();
+        for scale in [1, 2] {
+            let caption = |h: i32| {
+                let r = R { x: 0, y: 0, w, h };
+                let mut pm = Pixmap::new((w * scale) as u32, (h * scale) as u32).unwrap();
+                let tr = Transform::from_scale(scale as f32, scale as f32);
+                let mut ctx = Ctx { pm: &mut pm, tr, palette: app.palette() };
+                draw_btn_content(&app, &fonts, &mut ctx, Btn::Restore, false, r, c(app.palette().text));
+                // Compare the caption by itself, without the icon or the extra padding.
+                pm.data().chunks_exact((w * scale * 4) as usize).skip(((h * 3 / 5 + 1) * scale) as usize)
+                    .filter(|row| row.iter().any(|&v| v != 0)).flatten().copied().collect::<Vec<_>>()
+            };
+            let compact = caption(w);
+            let merged = caption(2 * w + 6);
+            assert!(!compact.is_empty());
+            assert_eq!(compact.len(), merged.len());
+            assert!(compact.iter().zip(merged).all(|(&a, b)| a.abs_diff(b) <= 2));
+        }
+    }
+
+    #[test]
+    fn merged_restore_stays_neutral_with_press_feedback_in_both_themes() {
+        let fonts = Fonts::load();
+        let mut app = App::new(Pixmap::new(900, 720).unwrap(), 900, 720);
+        app.set_tool_mode(1);
+        app.drawing_tools.settle();
+        app.clear_history.push(app.current_slide, false, app.canvas.clone());
+        let control = Control::Sidebar(Btn::Restore, false);
+        let r = control_rect(&app, control).unwrap();
+        let render = |a: &App| render_region(a, &fonts, None, r.x, r.y, r.w, r.h).unwrap();
+        for preference in [theme::Preference::Light, theme::Preference::Dark] {
+            app.theme.preference = preference;
+            app.theme.accent = theme::Accent::Teal;
+            app.press = None;
+            let idle = render(&app);
+            app.press = Some(PressFeedback::new(control));
+            let down = render(&app);
+            assert!(down.data() != idle.data());
+            app.theme.accent = theme::Accent::Rose;
+            assert!(render(&app).data() == down.data());
+            app.press = None;
+            assert!(render(&app).data() == idle.data());
+        }
+    }
+
+    #[test]
     fn toolbar_press_fits_the_key_thumb_badge_and_menu_faces() {
         let fonts = Fonts::load();
         let mut app = App::new(Pixmap::new(900, 720).unwrap(), 900, 720);
         app.whiteboard = true;
+        app.set_coord(crate::app::ConicKind::None, crate::app::ConicDirection::Horizontal);
         for preference in [theme::Preference::Light, theme::Preference::Dark] {
             app.theme.preference = preference;
             for scale in [1.0, 1.25, 1.5, 2.0] {
@@ -2553,7 +2801,7 @@ mod tests {
 
     #[test]
     fn small_settings_reach_every_control_without_overlap_or_offscreen_targets() {
-        for (w, h) in [(320, 240), (360, 640), (480, 270), (640, 360), (980, 512),
+        for (w, h) in [(320, 240), (360, 640), (480, 270), (640, 360), (704, 424), (980, 512),
             (1024, 600), (1280, 720), (1920, 1080)] {
             {
                 let mut a = App::new(Pixmap::new(w, h).unwrap(), w as i32, h as i32);
@@ -2587,11 +2835,11 @@ mod tests {
                 }
                 }
                 for expected in [SetHit::Autostart, SetHit::GpuRender, SetHit::ToolbarIconsOnly, SetHit::FadeToolbarDuringShow,
-                    SetHit::WpsRemove, SetHit::WpsRegister, SetHit::ProcessBlock, SetHit::PreviewCache, SetHit::ThemeAccent,
+                    SetHit::WpsRemove, SetHit::WpsRegister, SetHit::ProcessBlock, SetHit::PreviewCache, SetHit::ThemeAccent, SetHit::PenTapEnabled,
                     SetHit::Logs, SetHit::SysInfo, SetHit::License, SetHit::Repository, SetHit::Quit, SetHit::Done] {
                     assert!(reached.contains(&expected), "unreachable {expected:?} at {w}x{h}");
                 }
-                assert_eq!(sliders.len(), 8);
+                assert_eq!(sliders.len(), 11);
                 for id in sliders { assert!(reached.contains(&SetHit::ResetSlider(id))); }
                 assert!(!settings_change_page(&mut a, i32::MAX));
                 settings_change_page(&mut a, i32::MIN);

@@ -269,6 +269,51 @@ impl DrawingTools {
     }
 }
 
+// Pen and eraser share the same two-row Restore button. In cursor mode the
+// compact drawer keeps the Restore symbol in a single row.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(crate) struct RestoreFrame {
+    pub joined: f32,
+    pub restore: f32,
+}
+
+#[derive(Default)]
+pub(crate) struct RestoreTransition {
+    target: Option<RestoreFrame>,
+    frame: RestoreFrame,
+    motion: Option<(Instant, RestoreFrame)>,
+}
+
+impl RestoreTransition {
+    pub(crate) fn frame(&self) -> Option<RestoreFrame> { self.target.map(|_| self.frame) }
+    pub(crate) fn animating(&self) -> bool { self.motion.is_some() }
+
+    pub(crate) fn advance_at(&mut self, available: bool, joined: bool, animate: bool, now: Instant) -> bool {
+        let target = RestoreFrame { joined: u8::from(joined) as f32, restore: u8::from(available) as f32 };
+        let old = self.target.replace(target);
+        let before = self.frame;
+        if !animate || old.is_none() || (before.joined == 0.0 && !joined) {
+            self.frame = target;
+            self.motion = None;
+        } else if old != Some(target) {
+            // A quick undo or tool change reverses from the last painted frame.
+            self.motion = (before != target).then_some((now, before));
+        }
+        if let Some((start, from)) = self.motion {
+            let distance = (target.joined - from.joined).abs().max((target.restore - from.restore).abs());
+            let t = (now.saturating_duration_since(start).as_secs_f32() / (0.18 * distance.sqrt())).min(1.0);
+            let eased = t * t * (3.0 - 2.0 * t);
+            self.frame.joined = from.joined + (target.joined - from.joined) * eased;
+            self.frame.restore = from.restore + (target.restore - from.restore) * eased;
+            if t >= 1.0 {
+                self.frame = target;
+                self.motion = None;
+            }
+        }
+        self.frame != before
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PresentationAction { Escape, Start, End }
 

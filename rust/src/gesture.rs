@@ -3,7 +3,7 @@
 // 单点=画笔；多点/大触点=橡皮，锁存到全部抬手
 // ============================================================
 use crate::app::{now_ms, App, PALM_ERASE_WIDTH, STROKE_MIN_SCALE, STROKE_RAMP_MS};
-use crate::paint::{stroke_segment, stroke_tapered};
+use crate::paint::{confirm_pen_preview, stroke_segment, stroke_tapered};
 use crate::ui::R;
 
 /// Some compositors (notably KWin) never send wl_touch.shape. A palm then
@@ -50,7 +50,7 @@ pub enum TouchKind {
     End,
 }
 
-fn dirty_of(a: (i32, i32), b: (i32, i32), w: i32) -> R {
+pub(crate) fn dirty_of(a: (i32, i32), b: (i32, i32), w: i32) -> R {
     let x1 = a.0.min(b.0) - w;
     let y1 = a.1.min(b.1) - w;
     let x2 = a.0.max(b.0) + w;
@@ -114,7 +114,7 @@ pub fn touch_event(
 
     // 新手势
     if app.t_prev_pos.is_empty() && !now.is_empty() {
-        app.begin_undo();
+        if app.pen_preview.is_none() { app.begin_undo(); }
         app.t_moved = true;
         app.t_begin_pos = now.values().next().cloned().unwrap_or((0, 0));
         app.t_begin_role = 0;
@@ -124,6 +124,16 @@ pub fn touch_event(
 
     let any_large = diameter >= app.large_touch_threshold
         || unknown_shape_palm_cluster(&now, &app.t_unknown_shape);
+    if let Some(preview) = &app.pen_preview {
+        if any_large {
+            // A late contact shape can turn a tentative pen into a palm.
+            dirty = Some(preview.bounds);
+            app.pen_preview = None;
+            app.begin_undo();
+        } else if now.len() > 1 {
+            confirm_pen_preview(app);
+        }
+    }
     // 大接触面积（手背/手掌）临时作为橡皮；所有小触点都可以同时绘画。
     // 没有触点尺寸时（KWin Wayland），用紧邻的多触点簇兜底识别手掌。
     if any_large {

@@ -28,8 +28,8 @@ pub fn content_rect(app:&App)->R {
 pub fn tab_rect(app:&App,index:usize)->R {
     let p=rect(app);
     if has_sidebar(app) {
-        let step=((p.h-96-10-94-38)/(Tab::ALL.len() as i32-1)).min(46);
-        R {x:p.x+16,y:p.y+94+index as i32*step,w:136,h:38}
+        let step=((p.h-108-94)/Tab::ALL.len() as i32).min(46);
+        R {x:p.x+16,y:p.y+94+index as i32*step,w:136,h:step.min(38)}
     }
     else {let w=(p.w-32)/Tab::ALL.len() as i32;R {x:p.x+16+index as i32*w,y:p.y+48,w:w-2,h:38}}
 }
@@ -41,7 +41,8 @@ fn quit_rect(app:&App)->R {
 fn both_backends(app:&App)->bool { app.render_backends.get() == 3 }
 
 fn count(app:&App)->usize {match app.settings_ui.tab {
-    Tab::Appearance=>7,Tab::General=>10+usize::from(both_backends(app)),Tab::Addins=>3,Tab::About=>5,
+    Tab::Appearance=>7,Tab::General=>8+usize::from(both_backends(app)),Tab::Addins=>3,Tab::About=>5,
+    Tab::Developer=>if app.pen_tap.enabled {6} else {3},
     Tab::Experimental=>0,
 }}
 fn addins_notice_rect(app:&App)->Option<R> {
@@ -57,17 +58,20 @@ fn rows_rect(app:&App)->R {
         R {y:body.y+notice.h+12,h:body.h-notice.h-12,..body}
     } else {body}
 }
+const DEVELOPER_GAP: i32 = 14;
 pub fn layout(app:&App)->ui::SettingsLayout {
     let body=rows_rect(app);let stride=if body.w<460 {
         if app.settings_ui.tab==Tab::About {78}else{64}
-    }else{54};
-    let rows=(body.h/stride).max(1) as usize;let pages=count(app).div_ceil(rows).max(1);
+    }else if app.settings_ui.tab==Tab::Developer {60}else{54};
+    let gap=if app.settings_ui.tab==Tab::Developer && body.h>=3*stride {DEVELOPER_GAP}else{0};
+    let rows=((body.h-gap)/stride).max(1) as usize;let pages=count(app).div_ceil(rows).max(1);
     ui::SettingsLayout {rows,pages,page:app.settings_page.min(pages-1),stride:stride.min(body.h)}
 }
 fn row(app:&App,index:usize)->Option<R> {
     let body=rows_rect(app);let l=layout(app);
     if !(l.page*l.rows..(l.page+1)*l.rows).contains(&index){return None;}
-    Some(R {x:body.x,y:body.y+(index-l.page*l.rows) as i32*l.stride,w:body.w,h:l.stride})
+    let gap=if app.settings_ui.tab==Tab::Developer && l.page==0 && index>=2 {DEVELOPER_GAP}else{0};
+    Some(R {x:body.x,y:body.y+gap+(index-l.page*l.rows) as i32*l.stride,w:body.w,h:l.stride})
 }
 pub fn change_page(app:&mut App,delta:i32)->bool {
     let l=layout(app);let next=(l.page as i64+delta as i64).clamp(0,l.pages as i64-1) as usize;
@@ -90,13 +94,14 @@ pub fn controls(app:&App)->Vec<(SetHit,R)> {
             if let Some(r)=row(app,6){out.push((SetHit::ToolbarIconsOnly,r));}
         }
         Tab::Experimental=>{}
+        Tab::Developer=>if let Some(r)=row(app,2){out.push((SetHit::PenTapEnabled,r));},
         Tab::General=>{
-            let both = both_backends(app);
-            for (hit,i) in [(SetHit::Autostart,0),(SetHit::GpuRender,5)] {if let Some(r)=row(app,i){out.push((hit,r));}}
-            if both { if let Some(r)=row(app,6){out.push((SetHit::RenderBackend,r));} }
-            if let Some(r)=row(app,if both {7} else {6}){out.push((SetHit::ProcessBlock,r));}
-            if let Some(r)=row(app,if both {8} else {7}){out.push((SetHit::PreviewCache,r));}
-            if let Some(r)=row(app,if both {10} else {9}){out.push((SetHit::ClassroomTimer,r));}
+            let extra=usize::from(both_backends(app));
+            for (hit,i) in [(SetHit::Autostart,0),(SetHit::GpuRender,3),(SetHit::ProcessBlock,4+extra),
+                (SetHit::PreviewCache,5+extra),(SetHit::ClassroomTimer,7+extra)] {
+                if let Some(r)=row(app,i){out.push((hit,r));}
+            }
+            if both_backends(app) { if let Some(r)=row(app,4){out.push((SetHit::RenderBackend,r));} }
         },
         Tab::Addins=>for (hit,i) in [(SetHit::WpsRegister,1),(SetHit::WpsRemove,2)] {if let Some(r)=row(app,i){out.push((hit,r));}},
         Tab::About=>{
@@ -120,14 +125,22 @@ pub fn sliders(app:&App)->Vec<SliderDef> {
     let values=match app.settings_ui.tab {
         Tab::Appearance=>vec![(SliderId::Alpha,2,30.0,255.0,app.sidebar_alpha as f32,1.0,false),
             (SliderId::Scale,3,0.5,1.4,app.sb_scale as f32,0.01,true),
-            (SliderId::Position,4,0.0,100.0,value_input::position(app),1.0,false)],
+            (SliderId::Position,4,0.0,100.0,app.sidebar_startup_position as f32,1.0,false)],
         Tab::Experimental=>Vec::new(),
+        Tab::Developer=>{
+            let mut items=Vec::new();
+            for (id,index,step) in [(SliderId::Threshold,0,10.0),(SliderId::EraseScale,1,0.1),
+                (SliderId::PenTapTime,3,10.0),(SliderId::PenTapFinger,4,1.0),(SliderId::PenTapPointer,5,1.0)] {
+                if index>=count(app) {break;}
+                let spec=value_input::spec(app,Target::Setting(id));
+                items.push((id,index,spec.min,spec.max,spec.value,step,spec.digits>0));
+            }
+            items
+        }
         Tab::General=>{
-            let preview_index=if both_backends(app) {9} else {8};
+            let preview_index=6+usize::from(both_backends(app));
             vec![(SliderId::StartupDelay,1,5.0,20.0,app.startup_delay as f32,1.0,false),
                 (SliderId::AutoExpand,2,1.0,20.0,app.sidebar_expand_minutes as f32,1.0,false),
-                (SliderId::Threshold,3,20.0,260.0,app.large_touch_threshold as f32,10.0,false),
-                (SliderId::EraseScale,4,0.8,2.5,app.large_erase_scale10 as f32/10.0,0.1,true),
                 (SliderId::PreviewPages,preview_index,1.0,5.0,app.preview_cache_pages as f32,1.0,false)]
         },
         _=>Vec::new(),
@@ -139,7 +152,7 @@ pub fn sliders(app:&App)->Vec<SliderDef> {
         let badge=R {x:reset.x-74,y,w:66,h:44};
         let start=if compact {r.x+14}else{r.x+r.w-282};
         let track=R {x:start,y:y+21,w:(badge.x-start-16).max(1),h:3};
-        Some(SliderDef {id,track,hit:R {x:track.x-6,y,w:track.w+12,h:44},badge,reset,min,max,value,step,label,signed})
+        Some(SliderDef {id,row:r,track,hit:R {x:track.x-6,y,w:track.w+12,h:44},badge,reset,min,max,value,step,label,signed})
     }).collect()
 }
 pub fn fitted(fonts:&Fonts,text:&str,px:f32,width:i32)->String {
@@ -249,11 +262,15 @@ fn draw_content(app:&App,fonts:&Fonts,ctx:&mut Ctx,icon:Option<&Pixmap>) {
     for tab in Tab::ALL {
         let r=tab_rect(app,tab.index());
         if wide {
-            let glyph=match tab {Tab::Appearance=>Glyph::Pen,Tab::General=>Glyph::Settings,Tab::Addins=>Glyph::Document,Tab::Experimental=>Glyph::Flask,Tab::About=>Glyph::Info};
-            icons::draw(ctx,glyph,(r.x+12) as f32,(r.y+11) as f32,16.0,c(palette.muted),c(palette.muted));
+            let glyph=match tab {Tab::Appearance=>Glyph::Pen,Tab::General=>Glyph::Settings,Tab::Addins=>Glyph::Document,Tab::Experimental=>Glyph::Flask,Tab::Developer=>Glyph::Code,Tab::About=>Glyph::Info};
+            icons::draw(ctx,glyph,(r.x+12) as f32,(r.y+(r.h-16)/2) as f32,16.0,c(palette.muted),c(palette.muted));
             text(ctx,fonts,tab.label(),R {x:r.x+40,w:r.w-48,..r},15.0,palette.text);
         } else {
-            let label=if tab==Tab::Experimental && r.w<78 {"实验"} else {tab.label()};
+            let label=match tab {
+                Tab::Experimental if r.w<78 => "实验",
+                Tab::Developer if r.w<78 => "开发者",
+                _ => tab.label(),
+            };
             ctx.text_center(fonts,r,label,14.0,c(palette.text));
         }
     }
@@ -261,10 +278,17 @@ fn draw_content(app:&App,fonts:&Fonts,ctx:&mut Ctx,icon:Option<&Pixmap>) {
     let group=R {h:visible as i32*l.stride,..rows_rect(app)};
     layer(app,ctx,state::ease(app.settings_ui.tab_at,130),|ctx| {
         if let Some(notice)=addins_notice_rect(app) {wps_exit_notice(ctx,fonts,notice);}
-        ui::surface(ctx,group,8.0,c(palette.paper),alpha(palette.border,180));
+        let split=app.settings_ui.tab==Tab::Developer && l.page==0 && visible>2;
+        if split {
+            let h=2*l.stride;
+            ui::surface(ctx,R {h,..group},8.0,c(palette.paper),alpha(palette.border,180));
+            ui::surface(ctx,R {y:group.y+h+DEVELOPER_GAP,h:group.h-h,..group},8.0,c(palette.paper),alpha(palette.border,180));
+        } else {
+            ui::surface(ctx,group,8.0,c(palette.paper),alpha(palette.border,180));
+        }
         for index in l.page*l.rows..l.page*l.rows+visible {
             let Some(r)=row(app,index) else {continue};
-            if index>l.page*l.rows {ctx.stroke_line(((r.x+14) as f32,r.y as f32),((r.x+r.w-14) as f32,r.y as f32),alpha(palette.border,105),1.0);}
+            if index>l.page*l.rows && !(split && index==2) {ctx.stroke_line(((r.x+14) as f32,r.y as f32),((r.x+r.w-14) as f32,r.y as f32),alpha(palette.border,105),1.0);}
             match (app.settings_ui.tab,index) {
                 (Tab::Appearance,0)=>{if r.w>=460 {card(ctx,fonts,r,"显示模式","浅色、深色或跟随系统",306);}else{text(ctx,fonts,"显示模式",R {x:r.x+12,y:r.y,w:r.w-24,h:23},13.0,palette.muted);}},
                 (Tab::Appearance,1)=>{
@@ -283,8 +307,8 @@ fn draw_content(app:&App,fonts:&Fonts,ctx:&mut Ctx,icon:Option<&Pixmap>) {
                     toggle(ctx,app,r,ui::Control::Setting(SetHit::ToolbarIconsOnly),app.toolbar_icons_only);
                 }
                 (Tab::General,0)=>{card(ctx,fonts,r,"开机自动启动","登录桌面后启动",62);toggle(ctx,app,r,ui::Control::Setting(SetHit::Autostart),app.settings_ui.autostart);},
-                (Tab::General,5)=>{card(ctx,fonts,r,"渲染兼容模式","关闭时优先 GPU，开启后仅 CPU；重启生效",62);toggle(ctx,app,r,ui::Control::Setting(SetHit::GpuRender),app.render_compat);},
-                (Tab::General,6) if both_backends(app) => {
+                (Tab::General,3)=>{card(ctx,fonts,r,"渲染兼容模式","关闭时优先 GPU，开启后仅 CPU；重启生效",62);toggle(ctx,app,r,ui::Control::Setting(SetHit::GpuRender),app.render_compat);},
+                (Tab::General,4) if both_backends(app) => {
                     card(ctx,fonts,r,"渲染后端","显卡驱动同时支持 OpenGL 与 Vulkan",92);
                     let action=R {x:r.x+r.w-126,y:r.y+(r.h-32)/2,w:114,h:32};
                     ui::surface(ctx,action,6.0,c(palette.surface),c(palette.control_border()));
@@ -294,18 +318,6 @@ fn draw_content(app:&App,fonts:&Fonts,ctx:&mut Ctx,icon:Option<&Pixmap>) {
                         crate::app::RenderBackend::Vulkan=>"Vulkan",
                     };
                     ctx.text_center(fonts,action,label,13.0,c(palette.text));
-                },
-                (Tab::General,7) if both_backends(app) => card(ctx,fonts,r,"进程屏蔽  ›","选择需要暂停的进程",0),
-                (Tab::General,6)=>card(ctx,fonts,r,"进程屏蔽  ›","选择需要暂停的进程",0),
-                (Tab::General,8) if both_backends(app) => page_cache_row(ctx,fonts,app,r),
-                (Tab::General,7)=>page_cache_row(ctx,fonts,app,r),
-                (Tab::General,10) if both_backends(app) => {
-                    card(ctx,fonts,r,"课堂计时器","启用后左右工具栏显示计时器按钮",62);
-                    toggle(ctx,app,r,ui::Control::Setting(SetHit::ClassroomTimer),app.classroom_timer_enabled);
-                },
-                (Tab::General,9) => {
-                    card(ctx,fonts,r,"课堂计时器","启用后左右工具栏显示计时器按钮",62);
-                    toggle(ctx,app,r,ui::Control::Setting(SetHit::ClassroomTimer),app.classroom_timer_enabled);
                 },
                 (Tab::Addins,0)=>{card(ctx,fonts,r,"WPS 联动","始终开启，打开 WPS 后自动连接",94);text(ctx,fonts,if app.wps_connected {"● 已连接"}else{"○ 等待连接"},R {x:r.x+r.w-98,w:84,..r},12.0,palette.muted);},
                 (Tab::Addins,1)=>card(ctx,fonts,r,"重新登记加载项  ›","修复当前用户的 WPS 加载项登记",0),
@@ -319,9 +331,18 @@ fn draw_content(app:&App,fonts:&Fonts,ctx:&mut Ctx,icon:Option<&Pixmap>) {
         }
         for s in sliders(app) {
             let spec=value_input::spec(app,Target::Setting(s.id));let compact=body.w<460;
-            let detail=match s.id {SliderId::AutoExpand=>"收起后等待 1–20 分钟，默认 2 分钟".into(),SliderId::Position=>"从顶部到下方 · 也可拖动工具栏".into(),SliderId::PreviewPages=>"当前页前后各保留 1–5 页，默认 3 页".into(),_=>format!("{}–{} {}",spec.min,spec.max,spec.unit)};
-            let index=match s.id {SliderId::Alpha=>2,SliderId::Scale=>3,SliderId::Position=>4,SliderId::StartupDelay=>1,SliderId::AutoExpand=>2,SliderId::Threshold=>3,SliderId::EraseScale=>4,SliderId::PreviewPages=>if both_backends(app){9}else{8}};
-            let r=row(app,index).unwrap();
+            let detail=match s.id {
+                SliderId::Threshold=>"触点直径达到此值时，切换为擦除".into(),
+                SliderId::EraseScale=>"按触点直径放大或缩小擦除范围".into(),
+                SliderId::PenTapTime=>"按住超过此时长，保留笔迹".into(),
+                SliderId::PenTapFinger=>"手指移出此范围，保留整笔".into(),
+                SliderId::PenTapPointer=>"鼠标或触控笔移出此范围，保留整笔".into(),
+                SliderId::AutoExpand=>"收起后等待 1–20 分钟，默认 2 分钟".into(),
+                SliderId::Position=>"0% 靠顶，100% 靠底。拖动侧栏不改变此值".into(),
+                SliderId::PreviewPages=>"当前页前后各保留 1–5 页，默认 3 页".into(),
+                _=>format!("{}–{} {}",spec.min,spec.max,spec.unit),
+            };
+            let r=s.row;
             if compact {text(ctx,fonts,s.label,R {x:r.x+12,y:r.y,w:r.w-24,h:22},15.0,palette.text);}else{card(ctx,fonts,r,s.label,&detail,286);}
             ctx.fill_round(s.track,1.5,c(palette.border));let x=s.track.x+(s.track.w as f32*s.t()).round() as i32;
             ctx.fill_round(R {w:(x-s.track.x).max(1),..s.track},1.5,c(palette.accent));
@@ -331,6 +352,17 @@ fn draw_content(app:&App,fonts:&Fonts,ctx:&mut Ctx,icon:Option<&Pixmap>) {
             value_input::draw_value(app,fonts,ctx,Target::Setting(s.id),s.badge,15.0,"",spec.unit);
         }
         for (hit,r) in controls(app) {match hit {
+            SetHit::ProcessBlock=>card(ctx,fonts,r,"进程屏蔽  ›","选择需要暂停的进程",0),
+            SetHit::PreviewCache=>page_cache_row(ctx,fonts,app,r),
+            SetHit::ClassroomTimer=>{
+                card(ctx,fonts,r,"课堂计时器","启用后左右工具栏显示计时器按钮",62);
+                toggle(ctx,app,r,ui::Control::Setting(hit),app.classroom_timer_enabled);
+            }
+            SetHit::PenTapEnabled=>{
+                let detail=if app.pen_tap.enabled {"画笔面板打开时，轻点画布只关闭面板，拖动可直接书写"} else {"轻点画布会关闭画笔面板并留下笔迹"};
+                card(ctx,fonts,r,"轻点关闭时不落笔",detail,62);
+                toggle(ctx,app,r,ui::Control::Setting(hit),app.pen_tap.enabled);
+            }
             SetHit::Theme(preference)=>{
                 let selected=preference==app.theme.preference;let r=R {y:r.y+5,h:r.h-10,..r};
                 ui::surface(ctx,r,5.0,c(if selected {palette.accent_light}else{palette.surface}),c(if selected {palette.accent_line}else{palette.border}));
@@ -371,7 +403,8 @@ pub fn dialog_rect(app: &App) -> R {
     let wps = app.settings_ui.dialog.is_some_and(state::Dialog::requires_wps_exit);
     let preferred_w:i32 = if wps {480}else{460};
     let w = preferred_w.min((width - 24).max(1));
-    let desired_h:i32 = if wps {if w<400 {332}else{280}}else{260};
+    let desired_h:i32 = if wps {if w<400 {332}else{280}}
+        else if app.settings_ui.dialog==Some(state::Dialog::Developer) {220}else{260};
     let h = desired_h.min((height - 24).max(1));
     R { x: (width - w) / 2, y: (height - h) / 2, w, h }
 }
@@ -438,11 +471,19 @@ pub fn draw_overlay(app: &App, fonts: &Fonts, ctx: &mut Ctx) {
                 let notice=R {x:p.x+24,y:p.y+p.h-76-h,w:p.w-48,h};
                 wps_exit_notice(ctx,fonts,notice);
                 notice.y-8
+            } else if dialog==state::Dialog::Developer {
+                ctx.fill_round(R {x:p.x+24,y:p.y+18,w:32,h:32},8.0,c(palette.accent_light));
+                icons::draw(ctx,Glyph::Code,(p.x+30) as f32,(p.y+24) as f32,20.0,c(palette.accent),c(palette.accent));
+                text(ctx,fonts,dialog.title(),R {x:p.x+66,y:p.y+16,w:p.w-90,h:36},18.0,palette.text);
+                p.y+p.h-76
             } else {
                 text(ctx,fonts,dialog.title(),R {x:p.x+24,y:p.y+14,w:p.w-48,h:36},18.0,palette.text);
                 p.y+p.h-76
             };
-            let lines=wrapped(fonts,dialog.body(),14.0,p.w-48);
+            let body=if dialog==state::Dialog::Developer && p.w<380 {
+                "手掌识别阈值过低，写字时可能误擦。\n轻点容差过大，可能漏掉短笔画。\n点数值旁的重置按钮可恢复默认值。"
+            } else {dialog.body()};
+            let lines=wrapped(fonts,body,14.0,p.w-48);
             let body_top=p.y+62;
             for (i,line) in lines.iter().take(((body_bottom-body_top)/20).max(0) as usize).enumerate() {
                 text(ctx,fonts,line,R {x:p.x+24,y:body_top+i as i32*20,w:p.w-48,h:20},14.0,palette.text);
@@ -794,7 +835,7 @@ mod tests {
     fn dialogs_and_pickers_fit_small_windows() {
         for (w, h) in [(320, 240), (360, 340), (480, 270), (640, 360), (1280, 720)] {
             let mut app = app(w, h);
-            for dialog in [state::Dialog::Addins, state::Dialog::Register,
+            for dialog in [state::Dialog::Addins, state::Dialog::Developer, state::Dialog::Register,
                 state::Dialog::Remove, state::Dialog::ClearLogs] {
                 app.settings_ui.dialog = Some(dialog);
                 let panel = dialog_rect(&app);

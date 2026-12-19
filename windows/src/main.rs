@@ -10,7 +10,7 @@ use sidera_core::text::Fonts;
 use sidera_core::ui;
 use sidera_core::wps::WpsBridge;
 use sidera_core::{
-    apply_input_shape, begin_launch, handle_btn, handle_touch, on_motion, on_press, on_release,
+    apply_input_shape, begin_launch, handle_btn, handle_contact, on_motion, on_press, on_release,
     on_scroll, open_settings, switch_to_cursor, switch_to_draw, tick, Ip, Rt, Timers,
 };
 use sidera_core::ui::Btn;
@@ -80,6 +80,7 @@ fn single_instance() -> Result<Option<isize>, String> {
             return Err("创建单实例互斥量失败".into());
         }
         if GetLastError() == ERROR_ALREADY_EXISTS {
+            win32::notify_running_instance();
             return Ok(None);
         }
         Ok(Some(handle as isize))
@@ -241,7 +242,10 @@ fn run() -> Result<(), String> {
                 WinEvent::MouseDown(x, y, button) => {
                     on_press(&rt, &mut app, &mut ip, wps_bridge.as_ref(), x, y, button)
                 }
-                WinEvent::MouseMove(x, y) => on_motion(&rt, &mut app, &mut ip, x, y),
+                WinEvent::MouseMove(x, y) => {
+                    app.mouse_position = Some((x, y));
+                    on_motion(&rt, &mut app, &mut ip, x, y)
+                }
                 WinEvent::MouseUp(x, y, button) => {
                     on_release(&rt, &mut app, &mut ip, wps_bridge.as_ref(), x, y, button)
                 }
@@ -252,7 +256,8 @@ fn run() -> Result<(), String> {
                     x,
                     y,
                     diameter,
-                } => handle_touch(
+                    stylus,
+                } => handle_contact(
                     &rt,
                     &mut app,
                     &mut ip,
@@ -262,8 +267,12 @@ fn run() -> Result<(), String> {
                     y,
                     kind,
                     diameter,
+                    stylus,
                 ),
                 WinEvent::PenMode => { switch_to_draw(&rt, &mut app, 1); }
+                WinEvent::CloseWhiteboard => {
+                    sidera_core::exit_whiteboard(&rt, &mut app, &mut ip, wps_bridge.as_ref());
+                }
                 WinEvent::ToggleMode => {
                     if app.mode == 0 {
                         switch_to_draw(&rt, &mut app, 1);
@@ -271,15 +280,19 @@ fn run() -> Result<(), String> {
                         switch_to_cursor(&rt, &mut app);
                     }
                 }
+                WinEvent::Relaunch => {
+                    plat.show();
+                    plat.raise_settings_window();
+                    sidera_core::notify_relaunch(&rt, &mut app);
+                }
                 WinEvent::Tray(action) => {
                     log(&format!("tray {action:?}"));
                     match action {
                     TrayAction::Settings => {
                         let plat = rt.backend.as_any().downcast_ref::<Win32Plat>().unwrap();
-                        if plat.settings_window_open() {
-                            app.settings_ui.closing_at = 0;
-                            app.settings_ui.native_dirty.set(true);
+                        if app.preferences_visible() {
                             plat.raise_settings_window();
+                            open_settings(&rt, &mut app);
                         } else {
                             let size = plat.create_settings_window();
                             if let Some((w, h)) = size {
@@ -305,7 +318,12 @@ fn run() -> Result<(), String> {
                     }
                     TrayAction::Show => {
                         plat.show();
-                        rt.redraw_full(&app);
+                        if app.preferences_visible() {
+                            plat.raise_settings_window();
+                            open_settings(&rt, &mut app);
+                        } else {
+                            rt.redraw_full(&app);
+                        }
                     }
                     TrayAction::Quit => return Ok(()),
                     }

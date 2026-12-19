@@ -311,6 +311,8 @@ pub struct WlPlat {
     pointer: RefCell<Option<ZwlrVirtualPointerV1>>,
     dirty: Cell<Option<(i32, i32, i32, i32)>>, // 脏区域包围盒（物理）x0,y0,x1,y1
     input_dirty: Cell<bool>,
+    board_input: Cell<bool>,
+    text_input: Cell<bool>,
     gpu_wanted: bool,
     backend_pref: crate::app::RenderBackend,
     gpu_tried: Cell<bool>,
@@ -321,6 +323,15 @@ pub struct WlPlat {
 }
 
 impl WlPlat {
+    fn update_keyboard_focus(&self) {
+        self.layer.set_keyboard_interactivity(if self.board_input.get() || self.text_input.get() {
+            KeyboardInteractivity::Exclusive
+        } else {
+            KeyboardInteractivity::None
+        });
+        self.input_dirty.set(true);
+    }
+
     /// 依据逻辑尺寸与 scale 重建物理缓冲区与 viewport 目标
     fn reconfigure(&self) {
         let (lw, lh) = self.logical.get();
@@ -533,12 +544,10 @@ impl Backend for WlPlat {
         self.input_dirty.set(false);
     }
     fn set_text_input(&self, on: bool) {
-        self.layer.set_keyboard_interactivity(if on {
-            KeyboardInteractivity::Exclusive
-        } else {
-            KeyboardInteractivity::None
-        });
-        self.input_dirty.set(true);
+        if self.text_input.replace(on) != on { self.update_keyboard_focus(); }
+    }
+    fn set_whiteboard_input(&self, on: bool) {
+        if self.board_input.replace(on) != on { self.update_keyboard_focus(); }
     }
 
     fn set_input_region(&self, rects: &[IRect], full: bool) {

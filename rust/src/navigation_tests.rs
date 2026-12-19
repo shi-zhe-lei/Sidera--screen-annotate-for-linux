@@ -298,6 +298,33 @@ fn presentation_fullscreen_fallback_requires_an_unlinked_show_and_wps_focus() {
 }
 
 #[test]
+fn alt_f4_only_leaves_whiteboard_and_preserves_the_lesson() {
+    let (rt, mut app, keys) = fixture(true);
+    let mut ip = Ip { evdev_touch: true, ignore_core_pointer: true, ..Ip::default() };
+    app.current_slide = 7;
+    switch_to_draw(&rt, &mut app, 2);
+    paint::stroke_tapered(&mut app, (15, 15), (75, 15), 6, 6);
+    let lesson = app.canvas.data().to_vec();
+    exit_whiteboard(&rt, &mut app, &mut ip, None);
+    assert!(!app.whiteboard);
+    handle_btn(&rt, &mut app, None, Btn::Whiteboard, false);
+    go_next(&rt, &mut app, None);
+    paint::stroke_tapered(&mut app, (15, 45), (75, 45), 6, 6);
+    app.pen_popup_visible = true;
+    ip.pending_ui = Some(ui::Control::Sidebar(Btn::Whiteboard, false));
+    exit_whiteboard(&rt, &mut app, &mut ip, None);
+    exit_whiteboard(&rt, &mut app, &mut ip, None);
+    assert!(!app.whiteboard && !app.pen_popup_visible && ip.pending_ui.is_none());
+    assert!(ip.evdev_touch && ip.ignore_core_pointer);
+    assert_eq!((app.current_slide, app.mode), (7, 2));
+    assert_eq!(app.canvas.data(), lesson.as_slice());
+    assert_eq!(keys.get(), 0, "never send a key to the presentation");
+    handle_btn(&rt, &mut app, None, Btn::Whiteboard, false);
+    assert!(app.whiteboard && !app.page_has_ink);
+    assert_eq!(app.current_slide, 1);
+}
+
+#[test]
 fn presentation_lifecycle_does_not_erase_visible_whiteboard() {
     for (event, overlay_page) in [(WpsEvent::SlideshowBegin(4), 4), (WpsEvent::SlideshowEnd, 1)] {
         let (rt, mut app, keys) = fixture(false);
@@ -336,6 +363,9 @@ fn presentation_page_changes_behind_whiteboard_update_the_overlay_on_mode_switch
     let (rt, mut app, keys) = fixture(false);
     app.current_slide = 2;
     app.wps_real_pos = 2;
+    app.begin_undo();
+    paint::stroke_tapered(&mut app, (20, 20), (80, 20), 6, 6);
+    app.slide_cache.insert(7, app.canvas.clone());
     app.toggle_whiteboard();
     paint::stroke_tapered(&mut app, (20, 40), (80, 40), 6, 6);
     let whiteboard = app.canvas.data().to_vec();
@@ -346,6 +376,7 @@ fn presentation_page_changes_behind_whiteboard_update_the_overlay_on_mode_switch
     app.toggle_whiteboard();
     assert_eq!(app.current_slide, 7);
     assert!(!app.whiteboard);
+    assert!(app.page_has_ink && !app.can_undo(), "page 7 must not inherit page 2's undo");
     app.toggle_whiteboard();
     assert_eq!(app.current_slide, 1);
     assert!(app.canvas.data().iter().all(|&b| b == 0));
@@ -415,6 +446,262 @@ fn ui_fixture() -> (Rt, App, Ip) {
     app.configure_geometry(1280, 900, 1.0);
     app.mode = 0; app.collapsed = false;
     (rt, app, Ip::default())
+}
+
+#[test]
+fn sidebar_startup_position_supports_preview_numeric_entry_drag_and_reset() {
+    use ui::SliderId::{Position, Scale};
+    let (rt, mut app, mut ip) = ui_fixture();
+    app.settings_open = true;
+    app.settings_ui.tab = settings_state::Tab::Appearance;
+    let position = |app: &App| ui::settings_sliders(app).into_iter().find(|s| s.id == Position).unwrap();
+    let slider = position(&app);
+    assert_eq!(slider.value, 50.0);
+    let y = slider.track.y + 1;
+    on_press(&rt, &mut app, &mut ip, None, slider.track.x, y, 1);
+    assert_eq!(ui::sidebar_rect(&app, false).y, 0);
+    let bottom = slider.track.x + slider.track.w;
+    on_motion(&rt, &mut app, &mut ip, bottom, y);
+    assert_eq!(app.sb_y + app.sb_height(), app.screen_h);
+    on_release(&rt, &mut app, &mut ip, None, bottom, y, 1);
+    assert_eq!(position(&app).value, 100.0);
+    apply_slider(&mut app, Scale, 0.75);
+    assert_eq!(app.sb_y + app.sb_height(), app.screen_h);
+
+    handle_settings_hit(&rt, &mut app, SetHit::EditSlider(Position));
+    app.settings_ui.editor.as_mut().unwrap().text = "25".into();
+    value_input_key(&rt, &mut app, value_input::Key::Enter);
+    let travel = app.screen_h - app.sb_height();
+    for right in [false, true] {
+        assert_eq!(ui::sidebar_rect(&app, right).y, (travel + 2) / 4);
+    }
+    app.move_sidebar_to(12, app.sb_height());
+    apply_slider(&mut app, Scale, 0.9);
+    assert_eq!(app.sb_y, 12);
+    assert_eq!(position(&app).value, 25.0);
+    assert_eq!(value_input::value_text(&app, value_input::Target::Setting(Position)), "25");
+    handle_settings_hit(&rt, &mut app, SetHit::ResetSlider(Position));
+    assert_eq!(app.sidebar_startup_position, 50);
+    assert_eq!(app.sb_y, (app.screen_h - app.sb_height() + 1) / 2);
+}
+
+#[test]
+fn toolbar_hover_uses_the_arrow_but_a_hidden_sidebar_keeps_the_drawing_cursor() {
+    use cursor::ToolCursor;
+    let (rt, mut app, mut ip) = ui_fixture();
+    for board in [false, true] {
+        if board { app.toggle_whiteboard(); }
+        for mode in [1, 2] {
+            app.set_tool_mode(mode);
+            app.drawing_tools.settle();
+            app.tool_selector.advance_at(Instant::now() + Duration::from_secs(1));
+            let canvas = (550, 350);
+            let mut points = Vec::new();
+            for right in [false, true] {
+                let r = ui::sidebar_rect(&app, right);
+                // Both grips, the draggable gutter and every button face.
+                points.extend([(r.x + r.w / 2, r.y + 4), (r.x + r.w / 2, r.y + r.h - 4),
+                    (r.x + 1, r.y + r.h / 2)]);
+                points.extend(ui::sidebar_buttons(&app, right).into_iter()
+                    .map(|(_, b)| (b.x + b.w / 2, b.y + b.h / 2)));
+            }
+            for down in [false, true] {
+                if down { on_press(&rt, &mut app, &mut ip, None, canvas.0, canvas.1, 1); }
+                let selected = ToolCursor::at(&app, Some(canvas));
+                assert!(matches!(selected, ToolCursor::Pen(_) | ToolCursor::Eraser(_) | ToolCursor::Erasing { .. }));
+                let buttons = ui::sidebar_buttons(&app, false);
+                for &(x, y) in &points {
+                    on_motion(&rt, &mut app, &mut ip, x, y);
+                    let right = x > app.screen_w / 2;
+                    assert_eq!(ui::sidebar_hidden_by_stroke(&app, right), down);
+                    assert!(!ui::sidebar_hidden_by_stroke(&app, !right));
+                    assert_eq!(ToolCursor::at(&app, Some((x, y))), if down { selected } else { ToolCursor::Arrow });
+                }
+                if board {
+                    let dock = ui::whiteboard_bar_rect(&app);
+                    let (x, y) = (dock.x + dock.w / 2, dock.y + dock.h / 2);
+                    on_motion(&rt, &mut app, &mut ip, x, y);
+                    assert_eq!(ToolCursor::at(&app, Some((x, y))), ToolCursor::Arrow);
+                    assert_eq!(ip.stroke_skipped, down);
+                }
+                on_motion(&rt, &mut app, &mut ip, canvas.0, canvas.1);
+                assert!([false, true].into_iter().all(|s| !ui::sidebar_hidden_by_stroke(&app, s)));
+                assert_eq!(ToolCursor::at(&app, Some(canvas)), selected);
+                assert_eq!((app.mode, app.is_drawing), (mode, down));
+                assert_eq!(app.tool_selector.position(app.mode), mode as f32);
+                assert_eq!(ui::sidebar_buttons(&app, false), buttons);
+                assert!(!app.pen_popup_visible && !app.eraser_popup_visible);
+                if down { on_release(&rt, &mut app, &mut ip, None, canvas.0, canvas.1, 1); }
+            }
+        }
+    }
+}
+
+#[test]
+fn toolbar_yields_to_continuous_ink_and_erasing_without_folding_or_firing_buttons() {
+    use TouchKind::*;
+    for touch in [false, true] {
+        for mode in [1, 2] {
+            let (rt, mut app, mut ip) = ui_fixture();
+            app.set_tool_mode(mode);
+            app.drawing_tools.settle();
+            app.cur_pen = 3;
+            if mode == 2 { app.canvas.fill(tiny_skia::Color::WHITE); }
+            let right = touch;
+            let rail = ui::sidebar_rect(&app, right);
+            let (_, target) = ui::sidebar_buttons(&app, right).into_iter().find(|(b, _)| *b == Btn::Clear).unwrap();
+            let (x, y) = (target.x + target.w / 2, target.y + target.h / 2);
+            let start = x + if right { -180 } else { 180 };
+            let redraws_rail = || rt.dirty.borrow().iter().any(|r| r.x <= rail.x && r.y <= rail.y
+                && r.x + r.w >= rail.x + rail.w && r.y + r.h >= rail.y + rail.h);
+            pen_contact(&rt, &mut app, &mut ip, touch, Begin, start, y);
+            rt.begin_batch();
+            pen_contact(&rt, &mut app, &mut ip, touch, Update, x, y);
+            assert!(redraws_rail());
+            assert!(!over_ui(&app, x, y) && ui::control_at(&app, x, y).is_none());
+            assert!(!app.collapsed && app.sidebar_anim_start.is_none());
+            assert!(!ui::sidebar_hidden_by_stroke(&app, !right));
+            rt.begin_batch();
+            pen_contact(&rt, &mut app, &mut ip, touch, Update, x, y + 6);
+            assert!(!redraws_rail(), "moving within a hidden rail only repaints the stroke");
+            pen_contact(&rt, &mut app, &mut ip, touch, Update, start, y + 6);
+            assert!(redraws_rail() && over_ui(&app, x, y));
+            for px in start.min(x)..start.max(x) {
+                for py in [y, y + 6] {
+                    assert_eq!(app.canvas.pixel(px as u32, py as u32).unwrap().alpha() > 0, mode == 1);
+                }
+            }
+            pen_contact(&rt, &mut app, &mut ip, touch, Update, x, y);
+            rt.begin_batch();
+            pen_contact(&rt, &mut app, &mut ip, touch, End, x, y);
+            assert!(redraws_rail());
+            assert_eq!(ui::sidebar_rect(&app, right), rail);
+            assert_eq!(ui::sidebar_button_at(&app, x, y), Some((Btn::Clear, right)));
+            assert_eq!((app.mode, app.undo.len()), (mode, 1));
+            app.undo_last();
+            assert!(app.canvas.pixels().iter().all(|p| p.alpha() == if mode == 1 { 0 } else { 255 }));
+        }
+    }
+}
+
+#[test]
+fn toolbar_disappears_in_place_without_a_tab_or_a_transition_frame() {
+    let (rt, mut app, mut ip) = ui_fixture();
+    app.set_tool_mode(2);
+    app.drawing_tools.settle();
+    app.toolbar_ripple.start(0);
+    app.toolbar_ripple.advance(270);
+    let rail = ui::sidebar_rect(&app, false);
+    let (x, y) = (rail.x + rail.w / 2, rail.y + rail.h / 2);
+    let render = |app: &App, right: bool| {
+        let width = rail.w + 64;
+        let x = if right { app.screen_w - width } else { 0 };
+        ui::render_region(app, &rt.fonts, None, x, 0, width, app.screen_h).unwrap()
+    };
+    // Use a mouse eraser on a blank canvas. Its pointer is a separate surface,
+    // so the entire strip must be transparent on the very first contact frame.
+    on_press(&rt, &mut app, &mut ip, None, 640, y, 1);
+    let left = render(&app, false);
+    let right = render(&app, true);
+    assert!(left.pixels().iter().any(|p| p.alpha() > 0));
+    on_motion(&rt, &mut app, &mut ip, x, y);
+    assert!(render(&app, false).pixels().iter().all(|p| p.alpha() == 0));
+    assert!(render(&app, true).data() == right.data());
+    assert_eq!(ui::sidebar_rect(&app, false), rail);
+    assert_eq!(app.sidebar_retract(), 0.0);
+    on_motion(&rt, &mut app, &mut ip, 640, y);
+    assert!(render(&app, false).data() == left.data());
+    on_motion(&rt, &mut app, &mut ip, x, y);
+    on_release(&rt, &mut app, &mut ip, None, x, y, 1);
+    assert!(render(&app, false).data() == left.data());
+}
+
+#[test]
+fn toolbar_yields_until_the_last_contact_leaves_and_recovers_on_cancel() {
+    use TouchKind::*;
+    let (rt, mut app, mut ip) = ui_fixture();
+    app.set_tool_mode(1);
+    app.drawing_tools.settle();
+    let left = ui::sidebar_rect(&app, false);
+    let (x, y) = (left.x + left.w / 2, left.y + 64);
+    let right_x = app.screen_w - x;
+    let hidden = |app: &App| [false, true].map(|right| ui::sidebar_hidden_by_stroke(app, right));
+    for id in 1..=2 {
+        let contact_y = y + (id - 1) * 60;
+        handle_touch(&rt, &mut app, &mut ip, None, id, 320, contact_y, Begin, 10.0);
+        handle_touch(&rt, &mut app, &mut ip, None, id, x, contact_y, Update, 10.0);
+    }
+    handle_touch(&rt, &mut app, &mut ip, None, 1, x, y, End, 0.0);
+    assert_eq!(hidden(&app), [true, false]);
+    handle_touch(&rt, &mut app, &mut ip, None, 2, right_x, y, Update, 10.0);
+    assert_eq!(hidden(&app), [false, true]);
+    cancel_input(&rt, &mut app, &mut ip);
+    assert_eq!(hidden(&app), [false; 2]);
+    // Palm contact reaches the rail before its centre does.
+    let edge = left.x + left.w;
+    let palm = app.large_touch_threshold + 10.0;
+    handle_touch(&rt, &mut app, &mut ip, None, 3, edge + 16, y, Begin, palm);
+    assert_eq!(hidden(&app), [true, false]);
+    let away = edge + app.palm_erase_w / 2 + 1;
+    handle_touch(&rt, &mut app, &mut ip, None, 3, away, y, Update, palm);
+    assert_eq!(hidden(&app), [false; 2]);
+    handle_touch(&rt, &mut app, &mut ip, None, 3, away, y, End, 0.0);
+}
+
+#[test]
+fn eraser_accent_tracks_a_real_stroke_and_clears_on_release_or_cancel() {
+    use cursor::ToolCursor;
+    use ui_theme::{Accent, Preference};
+    let (rt, mut app, mut ip) = ui_fixture();
+    app.set_tool_mode(2);
+    let at = |app: &App| ToolCursor::at(app, Some((640, 450)));
+    let diameter = app.eraser_width() as u16;
+    let idle = ToolCursor::Eraser(diameter);
+    for (preference, accent) in [(Preference::Light, Accent::Rose),
+        (Preference::Dark, Accent::Blue), (Preference::Light, Accent::Custom(0x417E35))] {
+        app.theme.preference = preference;
+        app.theme.accent = accent;
+        assert_eq!(at(&app), idle);
+        on_press(&rt, &mut app, &mut ip, None, 640, 450, 1);
+        let rgb = app.palette().accent;
+        assert_eq!(at(&app), ToolCursor::Erasing { diameter, accent: rgb });
+        let image = at(&app).image(2.0).unwrap();
+        let hover = idle.image(2.0).unwrap();
+        assert_eq!(image.hot, hover.hot);
+        let (x, y) = (u32::from(image.hot.0), u32::from(image.hot.1));
+        assert_eq!(hover.bitmap.pixel(x, y).unwrap().alpha(), 0);
+        assert_eq!(image.bitmap.pixel(x, y).unwrap(), ui_theme::alpha(rgb, 28).to_color_u8().premultiply());
+        assert!(image.bitmap.pixels().contains(&ui_theme::c(rgb).to_color_u8().premultiply()));
+        on_motion(&rt, &mut app, &mut ip, 660, 450);
+        assert_eq!(at(&app), ToolCursor::Erasing { diameter, accent: rgb });
+        on_release(&rt, &mut app, &mut ip, None, 660, 450, 1);
+        assert_eq!(at(&app), idle);
+    }
+    on_press(&rt, &mut app, &mut ip, None, 640, 450, 1);
+    cancel_input(&rt, &mut app, &mut ip);
+    assert_eq!(at(&app), idle);
+}
+
+#[test]
+fn eraser_accent_matches_touch_inside_the_ring_and_clears_on_lift() {
+    let (rt, mut app, mut ip) = ui_fixture();
+    app.set_tool_mode(2);
+    app.theme.accent = ui_theme::Accent::Violet;
+    let color = ui_theme::c(app.palette().accent).to_color_u8().premultiply();
+    let preview = |app: &App| ui::render_region(app, &rt.fonts, None, 590, 400, 100, 100).unwrap();
+    let mouse = cursor::ToolCursor::Erasing {
+        diameter: app.eraser_width() as u16, accent: app.palette().accent,
+    }.image(1.0).unwrap();
+    handle_touch(&rt, &mut app, &mut ip, None, 1, 640, 450, TouchKind::Begin, 4.0);
+    let touch = preview(&app);
+    assert!(touch.pixels().contains(&color));
+    for offset in [0, app.eraser_width() as u32 / 4] {
+        let fill = touch.pixel(50 + offset, 50).unwrap();
+        assert_eq!(fill.alpha(), 28);
+        assert_eq!(mouse.bitmap.pixel(u32::from(mouse.hot.0) + offset, mouse.hot.1.into()), Some(fill));
+    }
+    handle_touch(&rt, &mut app, &mut ip, None, 1, 640, 450, TouchKind::End, 4.0);
+    assert!(preview(&app).pixels().iter().all(|pixel| pixel.alpha() == 0));
 }
 
 #[test]
@@ -592,23 +879,93 @@ fn coordinate_edit_sliders_and_done_drive_the_guide() {
 }
 
 #[test]
-fn whiteboard_cursor_and_edit_share_the_sidebar_button() {
-    let (_rt, mut app, _) = fixture(false);
-    app.configure_geometry(640, 360, 1.0);
+fn whiteboard_cursor_follows_the_current_pages_guide() {
+    use ui::WhiteboardControl as W;
+    let (rt, mut app, mut ip) = ui_fixture();
     app.toggle_whiteboard();
-    assert!(ui::control_enabled(&app, ui::Control::Sidebar(Btn::Cursor, false)));
-    switch_to_cursor(&_rt, &mut app);
-    assert_eq!(app.mode, 0);
-    assert!(app.coord.is_none());
-    app.set_coord(crate::app::ConicKind::Ellipse, crate::app::ConicDirection::Horizontal);
-    assert!(app.coord.unwrap().editing);
-    assert_eq!(app.mode, 0);
-    switch_to_draw(&_rt, &mut app, 1);
-    assert!(!app.coord.unwrap().editing);
+    app.drawing_tools.settle();
+    let check = |app: &App, available| {
+        for right in [false, true] {
+            let cursor = ui::Control::Sidebar(Btn::Cursor, right);
+            assert_eq!(ui::control_enabled(app, cursor), available);
+            assert_eq!(ui::control_rect(app, cursor).is_some(), available);
+        }
+    };
+    check(&app, false);
+    switch_to_cursor(&rt, &mut app);
+    handle_btn(&rt, &mut app, None, Btn::Cursor, true);
     assert_eq!(app.mode, 1);
-    switch_to_cursor(&_rt, &mut app);
+    app.move_sidebar_to(140, app.sb_height());
+    let plain_height = app.sb_height();
+    let page_keys = |app: &App| [false, true].map(|right|
+        [Btn::Prev, Btn::Next].map(|b| ui::control_rect(app, ui::Control::Sidebar(b, right))));
+    let keys = page_keys(&app);
+    tap_board(&rt, &mut app, &mut ip, W::Empty);
+    check(&app, true);
+    assert_eq!(app.sb_height(), plain_height + app.sb_btn() + 6);
+    assert_eq!(page_keys(&app), keys);
+    tap_board(&rt, &mut app, &mut ip, W::Done);
+    check(&app, true);
+    assert!(!app.coord.unwrap().editing);
+    let cursor = ui::control_rect(&app, ui::Control::Sidebar(Btn::Cursor, true)).unwrap();
+    on_press(&rt, &mut app, &mut ip, None, cursor.x + 10, cursor.y + 10, 1);
+    on_release(&rt, &mut app, &mut ip, None, cursor.x + 10, cursor.y + 10, 1);
     assert!(app.coord.unwrap().editing);
     assert_eq!(app.mode, 0);
+    app.switch_page(2);
+    check(&app, false);
+    assert_eq!(page_keys(&app), keys);
+    assert_eq!(app.mode, 1);
+    app.switch_page(1);
+    check(&app, true);
+    assert_eq!(page_keys(&app), keys);
+    for pos in [0, 80, app.screen_h - app.sb_height()] {
+        app.move_sidebar_to(pos, app.sb_height());
+        assert_eq!(ui::sidebar_rect(&app, false).y, pos);
+    }
+    switch_to_cursor(&rt, &mut app);
+    tap_board(&rt, &mut app, &mut ip, W::Delete);
+    check(&app, false);
+    assert_eq!(app.mode, 1);
+    app.undo_last();
+    check(&app, true);
+    app.toggle_whiteboard();
+    check(&app, true);
+}
+
+#[test]
+fn whiteboard_without_a_guide_has_only_pen_and_eraser_on_both_tracks() {
+    let (rt, mut app, mut ip) = ui_fixture();
+    app.toggle_whiteboard();
+    app.drawing_tools.settle();
+    for scale in [0.5, 1.0, 1.4] {
+        app.sb_scale = scale;
+        for right in [false, true] {
+            let buttons = ui::sidebar_buttons(&app, right);
+            let tools: Vec<_> = buttons.iter().filter_map(|(b, _)| b.tool_mode()).collect();
+            assert_eq!(tools, [1, 2]);
+            let pen = buttons[0].1;
+            let eraser = buttons[1].1;
+            let track = ui::tool_track_rect(&app, right);
+            assert_eq!(pen.y, ui::sidebar_rect(&app, right).y + 12);
+            assert_eq!((track.y, track.h), (pen.y + 1, eraser.y + eraser.h - pen.y - 2));
+            let x = pen.x + pen.w / 2;
+            assert_eq!(ui::tool_track_hit(&app, right, x, pen.y), Some((Btn::Pen, 1.0)));
+            on_press(&rt, &mut app, &mut ip, None, x, pen.y + pen.h / 2, 1);
+            on_release(&rt, &mut app, &mut ip, None, x, eraser.y + eraser.h / 2, 1);
+            switch_to_cursor(&rt, &mut app);
+            assert_eq!(app.mode, 2);
+            handle_touch(&rt, &mut app, &mut ip, None, 7, x, eraser.y + eraser.h / 2, TouchKind::Begin, 0.0);
+            handle_touch(&rt, &mut app, &mut ip, None, 7, x, pen.y, TouchKind::End, 0.0);
+            assert_eq!(app.mode, 1);
+            assert!(!app.page_has_ink);
+        }
+    }
+    app.set_coord(app::ConicKind::Ellipse, app::ConicDirection::Horizontal);
+    assert_eq!(app.mode, 0);
+    app.undo_last();
+    assert!(!app.cursor_available());
+    assert_eq!(app.mode, 1);
 }
 
 #[test]
@@ -755,6 +1112,7 @@ fn whiteboard_cursor_touch_does_not_draw() {
     let (rt, mut app, _) = fixture(false);
     app.configure_geometry(640, 360, 1.0);
     app.toggle_whiteboard();
+    app.set_coord(app::ConicKind::None, app::ConicDirection::Horizontal);
     switch_to_cursor(&rt, &mut app);
     assert_eq!(app.mode, 0);
     let mut ip = Ip::default();
@@ -1102,7 +1460,11 @@ fn tool_track_previews_on_drag_and_commits_only_when_the_owner_releases() {
             for touch in [false, true] {
                 let (rt, mut app, mut ip) = ui_fixture();
                 app.sb_y = 60;
-                if board { app.toggle_whiteboard(); switch_to_cursor(&rt, &mut app); }
+                if board {
+                    app.toggle_whiteboard();
+                    app.set_coord(app::ConicKind::None, app::ConicDirection::Horizontal);
+                    switch_to_cursor(&rt, &mut app);
+                }
                 app.drawing_tools.set_expanded(true);
                 app.drawing_tools.settle();
                 app.tool_selector.advance_at(Instant::now() + Duration::from_secs(1));
@@ -1256,7 +1618,7 @@ fn pen_palette_uses_the_same_cells_for_paint_feedback_and_picking_on_either_edge
     let (_, mut app, _) = ui_fixture();
     app.pen_popup_visible = true;
     for (w, h, display_scale, rail_scale) in [(1280, 720, 1.0, 1.0), (800, 600, 1.25, 0.6),
-        (640, 360, 1.5, 1.4), (320, 200, 2.0, 1.0)] {
+        (640, 360, 1.5, 1.4), (320, 200, 2.0, 1.0), (640, 480, 1.25, 0.83)] {
         app.configure_geometry(w, h, display_scale);
         app.sb_scale = rail_scale;
         for right in [false, true] {
@@ -1278,6 +1640,83 @@ fn pen_palette_uses_the_same_cells_for_paint_feedback_and_picking_on_either_edge
                     }
                 }
             }
+        }
+    }
+}
+
+#[test]
+fn side_palettes_scale_with_the_toolbar_but_the_whiteboard_dock_does_not() {
+    let (_, mut app, _) = ui_fixture();
+    app.configure_geometry(1280, 900, 1.25);
+    app.drawing_tools.set_expanded(true);
+    app.drawing_tools.settle();
+    app.sb_y = 80;
+    for whiteboard in [false, true] {
+        if whiteboard { app.toggle_whiteboard(); }
+        let dock = ui::whiteboard_bar_rect(&app);
+        let editor = ui::whiteboard_edit_bar_rect(&app);
+        for (scale, width, pen_h, eraser_h) in [
+            (0.5, 132, 114, 91), (0.83, 219, 189, 151), (1.0, 264, 228, 182), (1.4, 370, 319, 255),
+        ] {
+            app.sb_scale = scale;
+            if whiteboard {
+                assert_eq!(ui::whiteboard_bar_rect(&app), dock);
+                assert_eq!(ui::whiteboard_edit_bar_rect(&app), editor);
+            }
+            for right in [false, true] {
+                app.popup_on_right = right;
+                let rail = ui::sidebar_rect(&app, right);
+                for (tool, first, panel, height) in [
+                    (Btn::Pen, PopupHit::Color(0), ui::pen_popup_rect(&app), pen_h),
+                    (Btn::Eraser, PopupHit::EraserSize(0), ui::eraser_popup_rect(&app), eraser_h),
+                ] {
+                    app.pen_popup_visible = tool == Btn::Pen;
+                    app.eraser_popup_visible = tool == Btn::Eraser;
+                    assert_eq!((panel.w, panel.h), (width, height));
+                    assert_eq!(panel.x, if right { rail.x - width - 8 } else { rail.x + rail.w + 8 });
+                    let button = ui::control_rect(&app, ui::Control::Sidebar(tool, right)).unwrap();
+                    let cell = ui::control_rect(&app, ui::Control::Popup(first)).unwrap();
+                    assert!((cell.y + cell.h / 2 - button.y - button.h / 2).abs() <= 1);
+                    if tool == Btn::Eraser {
+                        let mut edge = cell.x;
+                        for i in 0..app::ERASER_SIZES.len() {
+                            let key = ui::Control::Popup(PopupHit::EraserSize(i));
+                            let r = ui::control_rect(&app, key).unwrap();
+                            assert_eq!((r.x, r.y), (edge, cell.y));
+                            edge += r.w;
+                            assert_eq!(ui::control_at(&app, r.x, r.y), Some(key));
+                            assert_eq!(ui::control_at(&app, edge - 1, r.y + r.h - 1), Some(key));
+                        }
+                        let clear = ui::Control::Popup(PopupHit::ClearAll);
+                        let r = ui::control_rect(&app, clear).unwrap();
+                        assert_eq!((r.x, r.x + r.w), (cell.x, edge));
+                        assert_eq!(ui::control_at(&app, r.x + r.w - 1, r.y + r.h - 1), Some(clear));
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn narrow_screen_keeps_both_palettes_beside_the_active_rail() {
+    let (_, mut app, _) = ui_fixture();
+    app.configure_geometry(210, 400, 1.0);
+    for scale in [0.5, 1.4] {
+        app.sb_scale = scale;
+        for right in [false, true] {
+            app.popup_on_right = right;
+            let rail = ui::sidebar_rect(&app, right);
+            let pen = ui::pen_popup_rect(&app);
+            let eraser = ui::eraser_popup_rect(&app);
+            assert_eq!((pen.x, pen.w), (eraser.x, eraser.w));
+            assert!(pen.x >= 0 && pen.x + pen.w <= app.screen_w);
+            assert!(if right { pen.x + pen.w < rail.x } else { pen.x > rail.x + rail.w });
+            if scale == 0.5 { assert_eq!(pen.w, 132); }
+            app.eraser_popup_visible = true;
+            let last = ui::Control::Popup(PopupHit::EraserSize(3));
+            let cell = ui::control_rect(&app, last).unwrap();
+            assert_eq!(ui::control_at(&app, cell.x + cell.w - 1, cell.y + cell.h - 1), Some(last));
         }
     }
 }
@@ -1311,6 +1750,82 @@ fn eraser_palette_touch_selects_each_width_and_clears_only_on_release() {
         handle_touch(&rt, &mut app, &mut ip, None, 1, x, y, TouchKind::End, 0.0);
         assert!(app.can_restore_cleared() && !app.eraser_popup_visible);
     }
+}
+
+#[test]
+fn eraser_discards_the_restore_snapshot_on_release_without_confirmation() {
+    use ui::Control::{Popup, Sidebar};
+    for board in [false, true] {
+        for right in [false, true] {
+            let (rt, mut app, mut ip) = ui_fixture();
+            if board {
+                app.toggle_whiteboard();
+                app.set_coord(app::ConicKind::Ellipse, app::ConicDirection::Horizontal);
+            }
+            app.set_tool_mode(1);
+            app.drawing_tools.settle();
+            paint::stroke_tapered(&mut app, (640, 200), (710, 200), 6, 6);
+            app.save_current_page();
+            handle_btn(&rt, &mut app, None, Btn::Clear, right);
+            assert!(app.can_restore_cleared());
+            if !board { handle_btn(&rt, &mut app, None, Btn::Pen, right); }
+            handle_btn(&rt, &mut app, None, Btn::Eraser, right);
+            app.drawing_tools.settle();
+            handle_btn(&rt, &mut app, None, Btn::Eraser, right);
+            assert!(ui::control_rect(&app, Sidebar(Btn::Restore, right)).is_some());
+            assert!(ui::control_rect(&app, Popup(PopupHit::ClearAll)).is_none());
+            let discard = Popup(PopupHit::DiscardCleared);
+            let r = ui::control_rect(&app, discard).unwrap();
+            let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
+            assert_eq!(ui::control_at(&app, x, y), Some(discard));
+            // Dragging off the button must leave the restore key available.
+            on_press(&rt, &mut app, &mut ip, None, x, y, 1);
+            on_release(&rt, &mut app, &mut ip, None, x, r.y - 5, 1);
+            assert!(app.can_restore_cleared() && app.eraser_popup_visible);
+            if right {
+                handle_touch(&rt, &mut app, &mut ip, None, 42, x, y, TouchKind::Begin, 0.0);
+                assert!(app.can_restore_cleared());
+                handle_touch(&rt, &mut app, &mut ip, None, 42, x, y, TouchKind::End, 0.0);
+            } else {
+                on_press(&rt, &mut app, &mut ip, None, x, y, 1);
+                assert!(app.can_restore_cleared());
+                on_release(&rt, &mut app, &mut ip, None, x, y, 1);
+            }
+            assert!(!app.eraser_popup_visible && !app.settings_ui.modal() && !app.confirm_quit);
+            assert_eq!(app.mode, if board { 1 } else { 0 });
+            assert_eq!(app.coord.is_some(), board);
+            assert!(!app.can_restore_cleared() && !app.restore_cleared());
+            for side in [false, true] {
+                assert!(ui::control_rect(&app, Sidebar(Btn::Restore, side)).is_none());
+            }
+            app.undo_last();
+            app.load_page(app.current_slide);
+            assert!(!app.page_has_ink && !app.can_restore_cleared());
+            assert!(app.canvas.pixels().iter().all(|p| p.alpha() == 0));
+            app.eraser_popup_visible = true;
+            assert!(ui::control_rect(&app, Popup(PopupHit::ClearAll)).is_some());
+        }
+    }
+}
+
+#[test]
+fn eraser_press_cannot_change_from_clear_to_discard_when_the_page_changes() {
+    let (rt, mut app, mut ip) = ui_fixture();
+    let page = app.current_slide;
+    paint::stroke_tapered(&mut app, (620, 200), (640, 200), 5, 5);
+    clear_drawing(&rt, &mut app);
+    app.switch_page(page + 1);
+    app.set_tool_mode(2);
+    app.drawing_tools.settle();
+    app.eraser_popup_visible = true;
+    let r = ui::control_rect(&app, ui::Control::Popup(PopupHit::ClearAll)).unwrap();
+    let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
+    on_press(&rt, &mut app, &mut ip, None, x, y, 1);
+    app.switch_page(page);
+    assert_eq!(ui::eraser_popup_hit(&app, x, y), Some(PopupHit::DiscardCleared));
+    on_release(&rt, &mut app, &mut ip, None, x, y, 1);
+    assert!(app.restore_cleared());
+    assert_eq!(ui::eraser_popup_hit(&app, x, y), Some(PopupHit::ClearAll));
 }
 
 #[test]
@@ -1454,13 +1969,17 @@ fn both_clear_controls_keep_restore_reachable_and_whiteboard_ready() {
             app.drawing_tools.settle();
             assert!(shown(&app, Btn::Restore) && shown(&app, Btn::Next));
             assert_eq!(shown(&app, Btn::Eraser), whiteboard);
-            assert_eq!(shown(&app, Btn::Undo), whiteboard);
+            assert!(!shown(&app, Btn::Undo), "Restore owns both rows while the pen is active");
             app.load_page(app.current_slide);
             assert!(!app.page_has_ink, "cleared content must not return from its cache");
             if whiteboard {
                 switch_to_cursor(&rt, &mut app);
+                assert!(app.mode == 1 && shown(&app, Btn::Eraser));
+                app.set_coord(app::ConicKind::None, app::ConicDirection::Horizontal);
+                switch_to_cursor(&rt, &mut app);
                 assert!(shown(&app, Btn::Restore) && !shown(&app, Btn::Eraser) && !shown(&app, Btn::Undo));
-                switch_to_draw(&rt, &mut app, 1);
+                handle_btn(&rt, &mut app, None, Btn::Restore, false);
+                assert!(app.page_has_ink && app.mode == 1 && !app.coord.unwrap().editing);
                 go_next(&rt, &mut app, None);
                 resolve_drawing_tools_auto_update(&rt, &mut app);
                 assert!(app.drawing_tools.expanded(), "blank whiteboard pages remain ready to write");
@@ -1468,8 +1987,193 @@ fn both_clear_controls_keep_restore_reachable_and_whiteboard_ready() {
                 handle_btn(&rt, &mut app, None, Btn::Pen, false);
                 assert!(app.drawing_tools.expanded());
                 assert!(!app.pen_popup_visible, "a folded active pen opens its tool group first");
+                switch_to_draw(&rt, &mut app, 2);
+                handle_btn(&rt, &mut app, None, Btn::Restore, false);
+                assert!(app.page_has_ink && app.mode == 2, "keep an explicitly selected eraser");
             }
         }
+    }
+}
+
+#[test]
+fn pen_and_eraser_share_both_restore_slots_and_the_gap_on_either_rail() {
+    use ui::Control::Sidebar;
+    for (board, right) in [(false, false), (false, true), (true, false), (true, true)] {
+        let (rt, mut app, mut ip) = ui_fixture();
+        if board { app.toggle_whiteboard(); }
+        app.set_tool_mode(1);
+        app.drawing_tools.settle();
+        let key = |a: &App, b| ui::control_rect(a, Sidebar(b, right));
+        let clear = key(&app, Btn::Clear).unwrap();
+        let undo = key(&app, Btn::Undo).unwrap();
+        let prev = key(&app, Btn::Prev);
+        paint::stroke_tapered(&mut app, (640, 200), (710, 200), 6, 6);
+        let ink = app.canvas.clone();
+        clear_drawing(&rt, &mut app);
+        if !board {
+            assert_eq!(key(&app, Btn::Restore).unwrap().h, clear.h);
+            switch_to_draw(&rt, &mut app, 1);
+            app.drawing_tools.settle();
+        }
+        let merged = key(&app, Btn::Restore).unwrap();
+        assert_eq!(merged, R { h: undo.y + undo.h - clear.y, ..clear });
+        assert!(key(&app, Btn::Undo).is_none() && key(&app, Btn::Clear).is_none());
+        assert_eq!(key(&app, Btn::Prev), prev);
+        let x = merged.x + merged.w / 2;
+        let now = Instant::now();
+        app.advance_restore_at(now);
+        for mode in [2, 1, 2] {
+            switch_to_draw(&rt, &mut app, mode);
+            assert_eq!(key(&app, Btn::Restore), Some(merged));
+            assert!(key(&app, Btn::Undo).is_none() && key(&app, Btn::Clear).is_none());
+            assert_eq!(key(&app, Btn::Prev), prev);
+            app.advance_restore_at(now);
+            assert!(!app.restore_transition.animating());
+            assert_eq!(app.restore_transition.frame().unwrap().joined, 1.0);
+            for y in merged.y..merged.y + merged.h {
+                assert_eq!(ui::control_at(&app, x, y), Some(Sidebar(Btn::Restore, right)));
+            }
+        }
+        let y = undo.y + undo.h / 2;
+        pen_contact(&rt, &mut app, &mut ip, right, TouchKind::Begin, x, y);
+        assert!(app.can_restore_cleared());
+        pen_contact(&rt, &mut app, &mut ip, right, TouchKind::End, x, y);
+        assert_eq!(app.canvas.data(), ink.data());
+        assert_eq!(app.mode, 2, "restoring from the lower half keeps the eraser selected");
+        assert_eq!(key(&app, Btn::Clear), Some(clear));
+        assert_eq!(key(&app, Btn::Undo), Some(undo));
+        assert_eq!(key(&app, Btn::Prev), prev);
+        assert!(!ui::control_enabled(&app, Sidebar(Btn::Clear, right)));
+        app.advance_restore_at(now);
+        app.advance_restore_at(now + Duration::from_millis(200));
+        assert!(ui::control_enabled(&app, Sidebar(Btn::Clear, right)));
+        assert!(!ui::control_enabled(&app, Sidebar(Btn::Undo, right)),
+            "restoring ink does not restore undo history");
+    }
+}
+
+#[test]
+fn leaving_a_blank_whiteboard_reenables_both_undo_buttons_for_the_original_strokes() {
+    use ui::Control::Sidebar;
+    let (rt, mut app, mut ip) = ui_fixture();
+    app.set_tool_mode(1);
+    app.drawing_tools.settle();
+    let empty = app.canvas.clone();
+    app.begin_undo();
+    paint::stroke_tapered(&mut app, (420, 200), (510, 200), 6, 6);
+    let first = app.canvas.clone();
+    app.begin_undo();
+    paint::stroke_tapered(&mut app, (420, 300), (510, 300), 6, 6);
+
+    for right in [false, true] {
+        handle_btn(&rt, &mut app, None, Btn::Whiteboard, right);
+        assert!(app.whiteboard && !app.can_undo());
+        for side in [false, true] {
+            assert!(!ui::control_enabled(&app, Sidebar(Btn::Undo, side)));
+        }
+        if right {
+            exit_whiteboard(&rt, &mut app, &mut ip, None);
+        } else {
+            handle_btn(&rt, &mut app, None, Btn::Whiteboard, right);
+        }
+        assert!(!app.whiteboard);
+        for side in [false, true] {
+            assert!(ui::control_enabled(&app, Sidebar(Btn::Undo, side)));
+        }
+        let r = ui::control_rect(&app, Sidebar(Btn::Undo, right)).unwrap();
+        let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
+        pen_contact(&rt, &mut app, &mut ip, right, TouchKind::Begin, x, y);
+        pen_contact(&rt, &mut app, &mut ip, right, TouchKind::End, x, y);
+        assert!(app.canvas.data() == if right { empty.data() } else { first.data() });
+    }
+    assert!(!app.can_undo());
+}
+
+#[test]
+fn undo_disables_on_both_rails_when_the_last_step_is_gone() {
+    use ui::Control::Sidebar;
+    for board in [false, true] {
+        let (rt, mut app, mut ip) = ui_fixture();
+        if board { app.toggle_whiteboard(); }
+        app.set_tool_mode(1);
+        app.drawing_tools.settle();
+        let mut timers = Timers::new();
+        let update = WpsUpdate { connected: false, events: vec![] };
+        let mut tick = |app: &mut App, ip: &mut Ip| {
+            tick_shared(&rt, app, ip, None, &update, &mut timers, false);
+        };
+        tick(&mut app, &mut ip);
+        for right in [false, true] {
+            let undo = Sidebar(Btn::Undo, right);
+            let r = ui::control_rect(&app, undo).unwrap();
+            let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
+            assert!(!ui::control_enabled(&app, undo));
+            pen_contact(&rt, &mut app, &mut ip, right, TouchKind::Begin, x, y);
+            assert!(ip.pending_ui.is_none() && app.press.is_none() && !app.is_drawing);
+            pen_contact(&rt, &mut app, &mut ip, right, TouchKind::End, x, y);
+            assert!(!app.can_undo() && !app.page_has_ink);
+        }
+        pen_contact(&rt, &mut app, &mut ip, board, TouchKind::Begin, 520, 320);
+        pen_contact(&rt, &mut app, &mut ip, board, TouchKind::End, 520, 320);
+        rt.dirty.borrow_mut().clear();
+        tick(&mut app, &mut ip);
+        for right in [false, true] {
+            assert!(ui::control_enabled(&app, Sidebar(Btn::Undo, right)));
+            assert!(rt.dirty.borrow().contains(&ui::drawing_actions_rect(&app, right).with_paint_margin()));
+        }
+        handle_btn(&rt, &mut app, None, Btn::Undo, board);
+        for right in [false, true] {
+            assert!(!ui::control_enabled(&app, Sidebar(Btn::Undo, right)));
+        }
+        if board {
+            app.set_coord(app::ConicKind::Parabola, app::ConicDirection::Left);
+            assert!(ui::control_enabled(&app, Sidebar(Btn::Undo, false)));
+            handle_btn(&rt, &mut app, None, Btn::Undo, false);
+            assert!(app.coord.is_none() && !app.can_undo());
+        }
+    }
+}
+
+#[test]
+fn pen_restore_splits_only_on_confirmed_ink_and_reverses_on_undo() {
+    use TouchKind::*;
+    let (rt, mut app, mut ip) = ui_fixture();
+    app.toggle_whiteboard();
+    app.drawing_tools.settle();
+    paint::stroke_tapered(&mut app, (640, 200), (710, 200), 6, 6);
+    let start = Instant::now();
+    app.advance_restore_at(start);
+    clear_drawing(&rt, &mut app);
+    app.advance_restore_at(start);
+    let frame = |a: &App| a.restore_transition.frame().unwrap().joined;
+    assert!(app.animating() && !ui::sidebar_animating(&app));
+    app.advance_restore_at(start + Duration::from_millis(200));
+    assert_eq!(frame(&app), 1.0);
+    for touch in [false, true] {
+        let now = start + Duration::from_secs(if touch { 2 } else { 1 });
+        app.pen_popup_visible = true;
+        pen_contact(&rt, &mut app, &mut ip, touch, Begin, 630, 180);
+        assert!(!app.advance_restore_at(now) && app.merged_restore());
+        pen_contact(&rt, &mut app, &mut ip, touch, End, 630, 180);
+        assert!(!app.advance_restore_at(now) && app.merged_restore());
+        app.pen_popup_visible = true;
+        pen_contact(&rt, &mut app, &mut ip, touch, Begin, 630, 180);
+        pen_contact(&rt, &mut app, &mut ip, touch, Update, 655, 180);
+        pen_contact(&rt, &mut app, &mut ip, touch, End, 660, 180);
+        assert!(!app.merged_restore());
+        app.advance_restore_at(now);
+        let mid = now + Duration::from_millis(110);
+        assert!(app.advance_restore_at(mid));
+        let visible = frame(&app);
+        assert!(visible > 0.0 && visible < 0.5);
+        handle_btn(&rt, &mut app, None, Btn::Undo, false);
+        assert!(app.merged_restore());
+        app.advance_restore_at(mid);
+        assert_eq!(frame(&app), visible);
+        app.advance_restore_at(mid + Duration::from_millis(60));
+        assert!(frame(&app) > visible);
+        app.advance_restore_at(mid + Duration::from_millis(200));
+        assert!(frame(&app) == 1.0 && !app.animating());
     }
 }
 
@@ -1691,8 +2395,8 @@ fn undoing_the_last_mark_in_cursor_mode_folds_immediately() {
 }
 
 #[test]
-fn compact_restore_belongs_to_the_cleared_page_and_works_from_either_rail() {
-    for right in [false, true] {
+fn compact_restore_on_either_rail_returns_to_pen_only_on_the_cleared_page() {
+    for (right, touch) in [(false, false), (true, true)] {
         let (rt, mut app, _) = fixture(true);
         app.configure_geometry(1280, 900, 1.0);
         let mut ip = Ip::default();
@@ -1705,6 +2409,8 @@ fn compact_restore_belongs_to_the_cleared_page_and_works_from_either_rail() {
         assert!(ui::control_rect(&app, recover).is_some());
         go_next(&rt, &mut app, None);
         assert!(!ui::control_enabled(&app, recover) && ui::control_rect(&app, recover).is_none());
+        handle_btn(&rt, &mut app, None, Btn::Restore, right);
+        assert_eq!(app.mode, 0, "a stale restore action must not start drawing");
         resolve_drawing_tools_at(&rt, &mut app, Instant::now() + Duration::from_secs(1));
         app.drawing_tools.settle();
         go_prev(&rt, &mut app, None);
@@ -1716,11 +2422,19 @@ fn compact_restore_belongs_to_the_cleared_page_and_works_from_either_rail() {
         assert!(ui::control_rect(&app, ui::Control::Sidebar(Btn::Eraser, right)).is_none());
         let (x, y) = (key.x + key.w / 2, key.y + key.h / 2);
         assert_eq!(ui::control_at(&app, x, y), Some(recover));
-        on_press(&rt, &mut app, &mut ip, None, x, y, 1);
-        on_release(&rt, &mut app, &mut ip, None, x, y, 1);
+        pen_contact(&rt, &mut app, &mut ip, touch, TouchKind::Begin, x, y);
+        assert_eq!(app.mode, 0, "wait for release before switching tools");
+        pen_contact(&rt, &mut app, &mut ip, touch, TouchKind::End, x, y);
         assert_eq!(app.canvas.data(), ink.data());
-        assert_eq!(app.mode, 0);
+        assert_eq!(app.mode, 1);
+        assert!(!app.pen_popup_visible && !app.can_undo());
         assert!(app.drawing_tools.expanded() && !app.can_restore_cleared());
+        assert!(point_input_ok(&app, 520, 320));
+        pen_contact(&rt, &mut app, &mut ip, touch, TouchKind::Begin, 520, 320);
+        pen_contact(&rt, &mut app, &mut ip, touch, TouchKind::End, 520, 320);
+        assert!(app.can_undo() && app.canvas.data() != ink.data());
+        handle_btn(&rt, &mut app, None, Btn::Undo, right);
+        assert_eq!(app.canvas.data(), ink.data());
     }
 }
 
@@ -1854,6 +2568,408 @@ fn drawing_outside_tool_popups_repaints_their_entire_old_bounds() {
                     "the stroke's small dirty area must not leave old panel pixels visible");
             }
         }
+    }
+}
+
+fn pen_contact(rt: &Rt, app: &mut App, ip: &mut Ip, touch: bool, kind: TouchKind, x: i32, y: i32) {
+    if touch {
+        handle_touch(rt, app, ip, None, 42, x, y, kind, 10.0);
+    } else {
+        match kind {
+            TouchKind::Begin => on_press(rt, app, ip, None, x, y, 1),
+            TouchKind::Update => on_motion(rt, app, ip, x, y),
+            TouchKind::End => on_release(rt, app, ip, None, x, y, 1),
+        }
+    }
+}
+
+#[test]
+fn repeated_settings_activation_preserves_page_dialog_and_uncommitted_text() {
+    use settings_state::{Dialog, Tab};
+    let (rt, mut app, _) = ui_fixture();
+    open_settings(&rt, &mut app);
+    assert!(!app.settings_ui.ripple.active());
+    app.settings_ui.select(Tab::General);
+    app.settings_page = 1;
+    app.settings_ui.opened_at -= 1000;
+    app.settings_ui.developer_unlocked = true;
+    app.settings_ui.show_dialog(Dialog::Remove);
+    let opened = app.settings_ui.opened_at;
+    let transition = app.settings_ui.tab_at;
+    open_settings(&rt, &mut app);
+    assert!(app.settings_ui.ripple.active());
+    assert!(!app.toolbar_ripple.active());
+    assert_eq!(app.settings_ui.dialog, Some(Dialog::Remove));
+    assert_eq!(app.settings_ui.opened_at, opened);
+    assert_eq!(app.settings_ui.tab_at, transition);
+    assert_eq!((app.settings_ui.tab, app.settings_page), (Tab::General, 1));
+    assert!(app.settings_ui.developer_unlocked);
+
+    app.settings_ui.dialog = None;
+    let mut editor = value_input::Editor::new(&app, value_input::Target::Hex);
+    editor.insert("#a1");
+    app.settings_ui.editor = Some(editor);
+    open_settings(&rt, &mut app);
+    let editor = app.settings_ui.editor.as_ref().unwrap();
+    assert_eq!((&*editor.text, editor.cursor), ("#a1", 3));
+
+    app.settings_ui.editor = None;
+    app.settings_ui.closing_at = now_ms();
+    open_settings(&rt, &mut app);
+    assert_eq!(app.settings_ui.closing_at, 0);
+    assert_eq!(app.settings_ui.opened_at, opened);
+    app.settings_open = false;
+    app.process_block_open = true;
+    app.process_input = "draft".into();
+    open_settings(&rt, &mut app);
+    assert!(app.process_block_open && !app.settings_open);
+    assert_eq!(app.process_input, "draft");
+}
+
+#[test]
+fn first_launch_and_double_click_during_startup_leave_no_deferred_ripple() {
+    let (rt, mut app, mut ip) = ui_fixture();
+    let start = Instant::now();
+    app.launch = launch::Launch::begin("X11".into(), true, true, start);
+    app.launch.report_link(launch::LinkState::Disabled, start);
+    assert!(!app.toolbar_ripple.active() && !app.settings_ui.ripple.active());
+    for ms in [0, 1400] {
+        app.launch.advance_at(start + Duration::from_millis(ms));
+        assert!(app.launch.active());
+        notify_relaunch(&rt, &mut app);
+        assert!(!app.toolbar_ripple.active() && !app.settings_ui.ripple.active());
+    }
+    app.launch.advance_at(start + Duration::from_secs(2));
+    assert!(!app.launch.active());
+    tick_shared(&rt, &mut app, &mut ip, None, &WpsUpdate { connected: false, events: vec![] },
+        &mut Timers::new(), false);
+    assert!(!app.toolbar_ripple.active() && !app.settings_ui.ripple.active());
+    notify_relaunch(&rt, &mut app);
+    assert!(app.toolbar_ripple.active() && !app.settings_ui.ripple.active());
+}
+
+#[test]
+fn relaunch_marks_both_toolbars_without_toggling_or_expanding_them() {
+    let (rt, mut app, _) = ui_fixture();
+    app.mode = 2;
+    for collapsed in [false, true] {
+        app.collapsed = collapsed;
+        let sides = [false, true].map(|right| ui::sidebar_input_rect(&app, right));
+        let start = now_ms();
+        notify_relaunch_at(&rt, &mut app, start);
+        assert!(app.animating());
+        assert!(app.toolbar_ripple.advance(start + 250));
+        assert!(!app.preferences_visible() && !app.settings_ui.ripple.active());
+        assert_eq!((app.mode, app.collapsed), (2, collapsed));
+        for (index, right) in [false, true].into_iter().enumerate() {
+            assert_eq!(sides[index], ui::sidebar_input_rect(&app, right));
+            let r = if collapsed { ui::sidebar_tab_face(&app, right) } else { sides[index] };
+            let x = if right { r.x - 40 } else { r.x + r.w + 16 };
+            let y = r.y + r.h / 2;
+            let sample = ui::render_region(&app, &rt.fonts, None, x, y, 24, 1).unwrap();
+            assert!(sample.pixels().iter().any(|p| p.alpha() > 80));
+            assert!(ui::control_at(&app, x + 12, y).is_none());
+            assert!(rt.dirty.borrow().iter().any(|r| r.contains(x, y)));
+        }
+        assert!(app.toolbar_ripple.advance(start + 800));
+        assert!(!app.toolbar_ripple.advance(start + 900));
+        assert!(!app.animating());
+    }
+}
+
+#[test]
+fn relaunch_synchronizes_existing_settings_and_restarts_only_the_feedback() {
+    let (rt, mut app, _) = ui_fixture();
+    app.settings_open = true;
+    app.settings_ui.tab = settings_state::Tab::General;
+    app.settings_ui.show_dialog(settings_state::Dialog::Developer);
+    let start = now_ms();
+    app.settings_ui.ripple.start(start - 300);
+    app.settings_ui.ripple.advance(start - 100);
+    for now in [start, start + 200] {
+        notify_relaunch_at(&rt, &mut app, now);
+        assert!(app.toolbar_ripple.active());
+        assert_eq!(app.toolbar_ripple, app.settings_ui.ripple);
+        assert_eq!(app.settings_ui.tab, settings_state::Tab::General);
+        assert_eq!(app.settings_ui.dialog, Some(settings_state::Dialog::Developer));
+        assert!(app.settings_ui.ripple.advance(now + 100));
+        assert!(app.toolbar_ripple.advance(now + 100));
+        assert_eq!(app.toolbar_ripple, app.settings_ui.ripple);
+    }
+    app.settings_ui.closing_at = start + 350;
+    notify_relaunch_at(&rt, &mut app, start + 400);
+    assert_eq!(app.settings_ui.closing_at, start + 350);
+    assert_ne!(app.toolbar_ripple, app.settings_ui.ripple);
+}
+
+#[test]
+fn settings_ripple_moves_outward_in_the_accent_color_and_repaints_on_expiry() {
+    let (rt, mut app, mut ip) = ui_fixture();
+    app.settings_open = true;
+    app.theme.accent = ui_theme::Accent::Rose;
+    let panel = ui::settings_rect(&app);
+    let sample = |app: &App| ui::render_region(app, &rt.fonts, None,
+        panel.x + panel.w / 2, panel.y - 48, 1, 48).unwrap();
+    let before = sample(&app);
+    let first = |pm: &Pixmap| pm.pixels().iter().zip(before.pixels())
+        .position(|(pixel, base)| pixel != base).unwrap();
+    let start = now_ms() - 1000;
+    app.settings_ui.ripple.start(start);
+    app.settings_ui.ripple.advance(start + 60);
+    let near = sample(&app);
+    app.settings_ui.ripple.advance(start + 250);
+    let far = sample(&app);
+    assert!(first(&far) < first(&near));
+    let pixel = far.pixels().iter().max_by_key(|p| p.alpha()).unwrap();
+    assert!(pixel.red() > pixel.green() && pixel.red() > pixel.blue());
+    tick_shared(&rt, &mut app, &mut ip, None, &WpsUpdate { connected: false, events: vec![] },
+        &mut Timers::new(), false);
+    assert!(!app.settings_ui.ripple.active());
+    assert!(rt.dirty.borrow().iter().any(|r| r.contains(panel.x, panel.y - 42)));
+    assert_eq!(sample(&app).data(), before.data());
+}
+
+#[test]
+fn reopening_settings_starts_on_appearance_without_replaying_the_previous_tab() {
+    use settings_state::Tab;
+    let (rt, mut app, mut ip) = ui_fixture();
+    app.configure_geometry(640, 360, 1.0);
+    app.sidebar_alpha = 164;
+    open_settings(&rt, &mut app);
+    for tab in Tab::ALL {
+        app.settings_ui.select(tab);
+        app.settings_page = 1;
+        handle_settings_hit(&rt, &mut app, SetHit::Done);
+        app.settings_ui.closing_at -= 121;
+        tick_shared(&rt, &mut app, &mut ip, None, &WpsUpdate { connected: false, events: vec![] },
+            &mut Timers::new(), false);
+        assert!(!app.settings_open);
+        open_settings(&rt, &mut app);
+        assert_eq!((app.settings_ui.tab, app.settings_page), (Tab::Appearance, 0));
+        assert_eq!(app.settings_ui.nav_position(), Tab::Appearance.index() as f32);
+        assert_eq!(app.settings_ui.tab_at, 0);
+        assert_eq!(app.sidebar_alpha, 164);
+    }
+}
+
+#[test]
+fn developer_options_prompt_once_per_settings_session_and_cancel_preserves_the_page() {
+    use settings_state::{Dialog, DialogHit, Tab};
+    use ui::Control::{Setting, Dialog as DialogControl};
+    let (rt, mut app, mut ip) = ui_fixture();
+    app.configure_geometry(640, 360, 1.0);
+    open_settings(&rt, &mut app);
+    let mut tap = |app: &mut App, control| {
+        let r = ui::control_rect(app, control).unwrap();
+        let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
+        on_press(&rt, app, &mut ip, None, x, y, 1);
+        on_release(&rt, app, &mut ip, None, x, y, 1);
+    };
+    let developer = Setting(SetHit::Tab(Tab::Developer));
+    tap(&mut app, Setting(SetHit::Tab(Tab::General)));
+    tap(&mut app, Setting(SetHit::SettingsPage(1)));
+    tap(&mut app, developer);
+    assert_eq!(app.settings_ui.dialog, Some(Dialog::Developer));
+    assert!(!Dialog::Developer.requires_wps_exit() && !Dialog::Developer.destructive());
+    assert!(ui::control_rect(&app, developer).is_none());
+    tap(&mut app, DialogControl(DialogHit::Cancel));
+    app.settings_ui.overlay_closing_at -= 121;
+    tick_shared(&rt, &mut app, &mut ip, None, &WpsUpdate { connected: false, events: vec![] }, &mut Timers::new(), false);
+    assert_eq!((app.settings_ui.tab, app.settings_page), (Tab::General, 1));
+    assert!(!app.settings_ui.developer_unlocked);
+    handle_settings_hit(&rt, &mut app, SetHit::Tab(Tab::Developer));
+    handle_dialog(&rt, &mut app, DialogHit::Continue);
+    assert_eq!((app.settings_ui.tab, app.settings_page), (Tab::Developer, 0));
+    assert!(!app.settings_ui.addins_unlocked);
+    handle_settings_hit(&rt, &mut app, SetHit::Tab(Tab::General));
+    handle_settings_hit(&rt, &mut app, SetHit::Tab(Tab::Developer));
+    assert!(app.settings_ui.dialog.is_none() && app.settings_ui.tab == Tab::Developer);
+    open_settings(&rt, &mut app);
+    assert!(app.settings_ui.developer_unlocked && app.settings_ui.tab == Tab::Developer);
+    handle_settings_hit(&rt, &mut app, SetHit::Done);
+    app.settings_ui.closing_at -= 121;
+    tick_shared(&rt, &mut app, &mut ip, None, &WpsUpdate { connected: false, events: vec![] },
+        &mut Timers::new(), false);
+    open_settings(&rt, &mut app);
+    assert!(!app.settings_ui.ripple.active());
+    assert_eq!(app.settings_ui.tab, Tab::Appearance);
+    handle_settings_hit(&rt, &mut app, SetHit::Tab(Tab::Developer));
+    assert_eq!(app.settings_ui.dialog, Some(Dialog::Developer));
+}
+
+#[test]
+fn developer_options_edit_reset_and_disable_pen_taps_without_losing_values() {
+    use ui::SliderId::*;
+    let (rt, mut app, mut ip) = ui_fixture();
+    app.settings_open = true;
+    app.settings_ui.tab = settings_state::Tab::General;
+    for page in 0..ui::settings_layout(&app).pages {
+        app.settings_page = page;
+        assert!(ui::settings_sliders(&app).iter().all(|s| matches!(s.id, StartupDelay | AutoExpand | PreviewPages)));
+    }
+    handle_settings_hit(&rt, &mut app, SetHit::Tab(settings_state::Tab::Developer));
+    handle_dialog(&rt, &mut app, settings_state::DialogHit::Continue);
+    assert_eq!(ui::settings_sliders(&app).iter().map(|s| s.id).collect::<Vec<_>>(),
+        [Threshold, EraseScale, PenTapTime, PenTapFinger, PenTapPointer]);
+    for (id, text) in [(PenTapTime, "350"), (PenTapFinger, "12"), (PenTapPointer, "1")] {
+        handle_settings_hit(&rt, &mut app, SetHit::EditSlider(id));
+        app.settings_ui.editor.as_mut().unwrap().insert(text);
+        value_input_key(&rt, &mut app, value_input::Key::Enter);
+        assert!(app.settings_ui.editor.is_none());
+    }
+    assert_eq!((app.pen_tap.max_ms, app.pen_tap.finger_px, app.pen_tap.pointer_px), (350, 12, 1));
+    app.settings_open = false;
+    app.mode = 1;
+    for (touch, dx, keep) in [(true, 10, false), (false, 2, true)] {
+        app.pen_popup_visible = true;
+        pen_contact(&rt, &mut app, &mut ip, touch, TouchKind::Begin, 640, 100);
+        pen_contact(&rt, &mut app, &mut ip, touch, TouchKind::End, 640 + dx, 100);
+        assert_eq!(app.page_has_ink, keep);
+        app.clear_canvas();
+    }
+    handle_settings_hit(&rt, &mut app, SetHit::PenTapEnabled);
+    assert_eq!(ui::settings_sliders(&app).len(), 2);
+    app.pen_popup_visible = true;
+    pen_contact(&rt, &mut app, &mut ip, true, TouchKind::Begin, 640, 100);
+    assert!(app.page_has_ink && app.pen_preview.is_none() && !app.pen_popup_visible);
+    pen_contact(&rt, &mut app, &mut ip, true, TouchKind::End, 640, 100);
+    handle_settings_hit(&rt, &mut app, SetHit::PenTapEnabled);
+    assert_eq!(app.pen_tap.finger_px, 12);
+    for id in [PenTapTime, PenTapFinger, PenTapPointer] {
+        handle_settings_hit(&rt, &mut app, SetHit::ResetSlider(id));
+    }
+    assert_eq!(app.pen_tap, app::PenTapSettings::default());
+}
+
+#[test]
+fn pen_popup_tap_previews_then_disappears_and_the_next_dot_stays() {
+    use TouchKind::*;
+    for board in [false, true] {
+        for touch in [false, true] {
+            let (rt, mut app, mut ip) = ui_fixture();
+            app.configure_geometry(1280, 900, 1.25);
+            if board { app.toggle_whiteboard(); }
+            app.mode = 1;
+            app.pen_popup_visible = true;
+            let tile = |a: &App| ui::render_region(a, &rt.fonts, None, 623, 83, 36, 36).unwrap();
+            let clean = tile(&app);
+            let x = if touch { 646 } else { 643 };
+            pen_contact(&rt, &mut app, &mut ip, touch, Begin, 640, 100);
+            assert!(!app.pen_popup_visible);
+            pen_contact(&rt, &mut app, &mut ip, touch, Update, x, 100);
+            assert_ne!(tile(&app).data(), clean.data());
+            assert!(!app.page_has_ink && app.undo.is_empty());
+            rt.dirty.borrow_mut().clear();
+            pen_contact(&rt, &mut app, &mut ip, touch, End, 640, 100);
+            assert_eq!(tile(&app).data(), clean.data());
+            assert!(app.pen_preview.is_none() && !app.page_has_ink && app.undo.is_empty());
+            assert!(rt.dirty.borrow().iter().any(|r| r.contains(640, 100) && r.contains(x, 100) && r.w < 64));
+            pen_contact(&rt, &mut app, &mut ip, touch, Begin, 640, 100);
+            pen_contact(&rt, &mut app, &mut ip, touch, End, 640, 100);
+            assert_eq!(app.undo.len(), 1);
+            assert!(app.canvas.pixel(800, 125).unwrap().alpha() > 0);
+        }
+    }
+}
+
+#[test]
+fn pen_popup_keeps_closed_loops_fast_flicks_and_intentional_dots() {
+    use TouchKind::*;
+    for touch in [false, true] {
+        for case in ["loop", "release", "hold", "timer"] {
+            let (rt, mut app, mut ip) = ui_fixture();
+            app.mode = 1;
+            app.pen_popup_visible = true;
+            pen_contact(&rt, &mut app, &mut ip, touch, Begin, 640, 100);
+            match case {
+                "loop" => {
+                    pen_contact(&rt, &mut app, &mut ip, touch, Update, 640, 103);
+                    // Diagonal displacement exceeds the radius on both input paths.
+                    pen_contact(&rt, &mut app, &mut ip, touch, Update, 645, 105);
+                    assert!(app.page_has_ink && app.pen_preview.is_none());
+                    pen_contact(&rt, &mut app, &mut ip, touch, Update, 640, 100);
+                }
+                "hold" | "timer" => {
+                    app.stroke_start_ms -= app.pen_tap.max_ms + 1;
+                    if case == "timer" {
+                        tick_shared(&rt, &mut app, &mut ip, None,
+                            &WpsUpdate { connected: false, events: vec![] }, &mut Timers::new(), false);
+                        assert!(app.page_has_ink && app.pen_preview.is_none());
+                    }
+                }
+                _ => {}
+            }
+            let end = if case == "release" { 652 } else { 640 };
+            pen_contact(&rt, &mut app, &mut ip, touch, End, end, 100);
+            assert_eq!(app.undo.len(), 1, "{case}");
+            assert!(app.canvas.pixel(640, 100).unwrap().alpha() > 0);
+            if case == "loop" { assert!(app.canvas.pixel(640, 103).unwrap().alpha() > 0); }
+            if case == "release" { assert!(app.canvas.pixel(650, 100).unwrap().alpha() > 0); }
+            app.undo_last();
+            assert!(app.canvas.data().iter().all(|&byte| byte == 0));
+        }
+    }
+}
+
+#[test]
+fn pen_popup_dismissal_preserves_old_ink_full_undo_and_clear_history() {
+    use TouchKind::*;
+    let (rt, mut app, mut ip) = ui_fixture();
+    app.mode = 1;
+    for i in 0..app::MAX_UNDO {
+        let x = 640 + 10 * i as i32;
+        pen_contact(&rt, &mut app, &mut ip, false, Begin, x, 100);
+        pen_contact(&rt, &mut app, &mut ip, false, End, x, 100);
+    }
+    let before = app.canvas.clone();
+    app.pen_popup_visible = true;
+    pen_contact(&rt, &mut app, &mut ip, true, Begin, 640, 100);
+    pen_contact(&rt, &mut app, &mut ip, true, End, 640, 100);
+    assert!(app.canvas.data() == before.data());
+    app.remember_before_clear();
+    for _ in 0..app::MAX_UNDO { app.undo_last(); }
+    assert!(app.can_restore_cleared());
+    app.pen_popup_visible = true;
+    pen_contact(&rt, &mut app, &mut ip, false, Begin, 640, 100);
+    assert!(app.can_restore_cleared());
+    pen_contact(&rt, &mut app, &mut ip, false, End, 640, 100);
+    assert!(app.restore_cleared() && app.canvas.data() == before.data());
+}
+
+#[test]
+fn pen_popup_yields_to_stylus_palm_multitouch_and_cancellation() {
+    use TouchKind::*;
+    let (rt, mut app, mut ip) = ui_fixture();
+    app.mode = 1;
+    app.pen_popup_visible = true;
+    handle_contact(&rt, &mut app, &mut ip, None, 1, 640, 100, Begin, 0.0, true);
+    handle_contact(&rt, &mut app, &mut ip, None, 1, 644, 100, End, 0.0, true);
+    assert!(app.page_has_ink);
+    app.clear_canvas();
+    app.pen_popup_visible = true;
+    pen_contact(&rt, &mut app, &mut ip, true, Begin, 640, 100);
+    handle_touch(&rt, &mut app, &mut ip, None, 42, 652, 100, Update, 200.0);
+    assert!(app.t_palm_latched && app.pen_preview.is_none() && !app.page_has_ink);
+    pen_contact(&rt, &mut app, &mut ip, true, End, 652, 100);
+    app.clear_canvas();
+    app.pen_popup_visible = true;
+    pen_contact(&rt, &mut app, &mut ip, true, Begin, 640, 100);
+    handle_touch(&rt, &mut app, &mut ip, None, 2, 740, 100, Begin, 10.0);
+    assert!(app.pen_preview.is_none() && app.undo.len() == 1);
+    for x in [640, 740] { assert!(app.canvas.pixel(x, 100).unwrap().alpha() > 0); }
+    cancel_input(&rt, &mut app, &mut ip);
+    app.clear_canvas();
+    for touch in [false, true] {
+        app.pen_popup_visible = true;
+        pen_contact(&rt, &mut app, &mut ip, touch, Begin, 640, 100);
+        cancel_input(&rt, &mut app, &mut ip);
+        assert!(app.pen_preview.is_none() && app.undo.is_empty() && !app.page_has_ink);
+        app.pen_popup_visible = true;
+        pen_contact(&rt, &mut app, &mut ip, touch, Begin, 640, 100);
+        app.switch_page(app.current_slide + 1);
+        pen_contact(&rt, &mut app, &mut ip, touch, Update, 652, 100);
+        pen_contact(&rt, &mut app, &mut ip, touch, End, 660, 100);
+        assert!(app.pen_preview.is_none() && !app.page_has_ink && app.undo.is_empty());
     }
 }
 
@@ -2205,6 +3321,26 @@ fn resized_or_expanded_toolbars_fit_without_losing_the_dragged_anchor() {
 }
 
 #[test]
+fn sidebar_startup_position_includes_a_page_counter_added_before_reveal() {
+    let (rt, mut app, _) = ui_fixture();
+    app.set_sidebar_startup_position(75);
+    let before = app.sb_y;
+    let start = Instant::now() - Duration::from_secs(3);
+    app.launch = launch::Launch::begin("X11".into(), true, true, start);
+    app.launch.report_link(launch::LinkState::Connected, start);
+    app.wps_debug = true;
+    app.wps_connected = true;
+    app.wps_page_total = 12;
+    tick_launch(&rt, &mut app, None, true);
+    assert!(!app.launch.active());
+    assert!(app.sb_y < before);
+    for right in [false, true] {
+        let rail = ui::sidebar_rect(&app, right);
+        assert_eq!(rail.y, ((app.screen_h - rail.h) * 3 + 2) / 4);
+    }
+}
+
+#[test]
 fn startup_intercepts_only_its_ui_and_waits_until_reveal_before_activating_tools() {
     let (rt, mut app, mut ip) = ui_fixture();
     let start = Instant::now();
@@ -2414,11 +3550,13 @@ fn whiteboard_shape_menu_creates_the_selected_conic_in_edit_mode() {
     on_release(&rt, &mut app, &mut ip, None, ellipse.x + 8, ellipse.y + 8, 1);
     assert_eq!(app.conic_menu, Some(crate::app::ConicKind::Ellipse));
     assert!(app.coord.is_none());
+    assert!(!app.cursor_available());
     let option = ui::control_rect(&app, ui::Control::Whiteboard(ui::WhiteboardControl::Direction(
         crate::app::ConicKind::Ellipse, crate::app::ConicDirection::Vertical))).unwrap();
     on_press(&rt, &mut app, &mut ip, None, option.x + 8, option.y + 8, 1);
     on_release(&rt, &mut app, &mut ip, None, option.x + 8, option.y + 8, 1);
     let coord = app.coord.expect("ellipse creates a coordinate guide");
+    assert!(app.cursor_available());
     assert_eq!(coord.conic, crate::app::ConicKind::Ellipse);
     assert_eq!(coord.direction, crate::app::ConicDirection::Vertical);
     assert!(coord.editing);

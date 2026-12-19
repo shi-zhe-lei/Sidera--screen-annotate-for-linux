@@ -9,34 +9,38 @@ pub const REPOSITORY: &str = "https://github.com/offduckling4825/Sidera--screen-
 pub const LICENSE_URL: &str = "https://www.gnu.org/licenses/gpl-3.0.html";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Tab { #[default] Appearance, Addins, General, Experimental, About }
+pub enum Tab { #[default] Appearance, Addins, General, Experimental, Developer, About }
 impl Tab {
-    pub const ALL: [Self; 5] = [Self::General, Self::Appearance, Self::Addins, Self::Experimental, Self::About];
+    pub const ALL: [Self; 6] = [Self::General, Self::Appearance, Self::Addins, Self::Experimental, Self::Developer, Self::About];
     pub fn index(self) -> usize { Self::ALL.iter().position(|t| *t == self).unwrap_or(0) }
-    pub fn label(self) -> &'static str { match self { Self::Appearance => "外观", Self::Addins => "加载项", Self::General => "常规", Self::Experimental => "实验性功能", Self::About => "关于" } }
+    pub fn label(self) -> &'static str { match self { Self::Appearance => "外观", Self::Addins => "加载项", Self::General => "常规", Self::Experimental => "实验性功能", Self::Developer => "开发者选项", Self::About => "关于" } }
     pub fn subtitle(self) -> &'static str { match self {
         Self::Appearance => "让颜色与工具栏适合你的课堂",
         Self::Addins => "修改不当可能导致 WPS 联动异常",
-        Self::General => "启动、书写与课堂环境",
+        Self::General => "启动、显示与课堂工具",
         Self::Experimental => "默认关闭，仅在有需要时开启",
+        Self::Developer => "调整手掌擦除和画笔面板的轻点判定",
         Self::About => "一起把课堂工具做得更好",
     } }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Dialog { Addins, Register, Remove, ClearLogs }
+pub enum Dialog { Addins, Developer, Register, Remove, ClearLogs }
 impl Dialog {
     pub fn title(self) -> &'static str { match self {
+        Self::Developer => "进入开发者选项？",
         Self::Addins => "可能导致 WPS 联动异常", Self::Register => "重新登记 WPS 加载项？",
         Self::Remove => "清除 WPS 加载项？", Self::ClearLogs => "清空运行日志？",
     } }
     pub fn body(self) -> &'static str { match self {
+        Self::Developer => "手掌识别阈值过低，手指书写时可能触发擦除。\n轻点容差过大，关闭画笔面板时可能漏掉短笔画。\n点数值右侧的重置按钮，可恢复该项的默认值。",
         Self::Addins => "不当修改加载项登记，可能影响 WPS 连接、翻页与放映同步。联动正常时无需修改。",
         Self::Register => "将重新写入 Sidera 的加载项登记，用于修复 WPS 联动。操作不当可能影响连接与放映同步；不会修改课件内容。",
         Self::Remove => "清除后，WPS 页码与放映联动将停止，屏幕批注仍可使用。可通过“重新登记”恢复；不会删除课件。",
         Self::ClearLogs => "将删除已有的运行日志，无法撤回。\n诊断功能、批注和个人设置不受影响。",
     } }
     pub fn action(self) -> &'static str { match self {
+        Self::Developer => "继续",
         Self::Addins => "了解风险，继续", Self::Register => "重新登记", Self::Remove => "确认清除", Self::ClearLogs => "清空日志",
     } }
     pub fn destructive(self) -> bool { matches!(self, Self::Remove | Self::ClearLogs) }
@@ -96,6 +100,7 @@ pub struct State {
     pub nav_from: f32,
     pub tab_at: i64,
     pub opened_at: i64,
+    pub(crate) ripple: crate::ui::Ripple,
     pub closing_at: i64,
     pub overlay_at: i64,
     pub overlay_closing_at: i64,
@@ -103,6 +108,7 @@ pub struct State {
     pub picker: Option<ColorDraft>,
     pub editor: Option<crate::value_input::Editor>,
     pub addins_unlocked: bool,
+    pub developer_unlocked: bool,
     pub autostart: bool,
     pub inspector: Inspector,
     pub inspector_page: usize,

@@ -9,12 +9,8 @@ pub enum Key { Character(char), Backspace, Delete, Left, Right, Home, End, Selec
 pub enum Hit { Field }
 
 pub struct Spec { pub title: &'static str, pub min: f32, pub max: f32, pub digits: usize, pub unit: &'static str, pub value: f32 }
-pub fn position(app: &App) -> f32 {
-    let height = app.sidebar_position_height();
-    let span=(app.screen_h-height).max(0);
-    if span==0 {50.0} else {app.sidebar_y(height) as f32/span as f32*100.0}
-}
 pub fn spec(app: &App, target: Target) -> Spec {
+    use crate::app::PenTapSettings;
     use Target::*;
     let (title,min,max,digits,unit,value)=match target {
         Guide(field) => {
@@ -25,11 +21,14 @@ pub fn spec(app: &App, target: Target) -> Spec {
         }
         Setting(SliderId::Alpha)=>("工具栏不透明度",12.0,100.0,0,"%",app.sidebar_alpha as f32/255.0*100.0),
         Setting(SliderId::Scale)=>("工具栏大小",50.0,140.0,0,"%",app.sb_scale as f32*100.0),
-        Setting(SliderId::Position)=>("工具栏垂直位置",0.0,100.0,0,"%",position(app)),
+        Setting(SliderId::Position)=>("工具栏启动位置",0.0,100.0,0,"%",app.sidebar_startup_position as f32),
         Setting(SliderId::StartupDelay)=>("自动启动延迟",5.0,20.0,0,"秒",app.startup_delay as f32),
         Setting(SliderId::AutoExpand)=>("自动展开时间",1.0,20.0,0,"分钟",app.sidebar_expand_minutes as f32),
-        Setting(SliderId::Threshold)=>("大触点阈值",20.0,260.0,0,"px",app.large_touch_threshold as f32),
-        Setting(SliderId::EraseScale)=>("大触点橡皮倍率",0.8,2.5,1,"×",app.large_erase_scale10 as f32/10.0),
+        Setting(SliderId::Threshold)=>("手掌识别阈值",20.0,260.0,0,"px",app.large_touch_threshold as f32),
+        Setting(SliderId::EraseScale)=>("手掌擦除倍率",0.8,2.5,1,"×",app.large_erase_scale10 as f32/10.0),
+        Setting(SliderId::PenTapTime)=>("轻点时长上限",PenTapSettings::MIN_MS as f32,PenTapSettings::MAX_MS as f32,0,"ms",app.pen_tap.max_ms as f32),
+        Setting(SliderId::PenTapFinger)=>("手指移动容差",0.0,PenTapSettings::MAX_PX as f32,0,"px",app.pen_tap.finger_px as f32),
+        Setting(SliderId::PenTapPointer)=>("鼠标与笔移动容差",0.0,PenTapSettings::MAX_PX as f32,0,"px",app.pen_tap.pointer_px as f32),
         Setting(SliderId::PreviewPages)=>("前后页数",1.0,5.0,0,"页",app.preview_cache_pages as f32),
         Page=>("跳转页码",1.0,app.page_picker.as_ref().map_or(1,|p|p.total) as f32,0,"页",app.page_picker.as_ref().map_or(1,|p|p.selected()) as f32),
         Hue=>("色相 H",0.0,360.0,1,"°",app.settings_ui.picker.as_ref().map_or(0.0,|p|p.hue*360.0)),

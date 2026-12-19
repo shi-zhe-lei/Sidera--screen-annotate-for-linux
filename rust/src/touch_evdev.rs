@@ -27,6 +27,12 @@ pub struct Contact {
     pub phase: Phase,
 }
 
+// evdev lift events have no coordinates. Preserve the last reported logical
+// position so a tap cannot look like a fast stroke to the top-left corner.
+fn lift(id: i32, x: i32, y: i32) -> Contact {
+    Contact { id, x, y, major: 0.0, phase: Phase::End }
+}
+
 struct Map {
     lw: f64,
     lh: f64,
@@ -284,13 +290,7 @@ fn read_loop(mut dev: Device, map: Map, tx: Sender<Vec<Contact>>, id_base: i32) 
                         let s = &mut slots[cur];
                         if v == -1 {
                             if s.active && s.reported {
-                                out.push(Contact {
-                                    id: s.id,
-                                    x: 0,
-                                    y: 0,
-                                    major: 0.0,
-                                    phase: Phase::End,
-                                });
+                                out.push(lift(s.id, s.rx, s.ry));
                                 s.reported = false;
                             }
                             s.active = false;
@@ -316,13 +316,8 @@ fn read_loop(mut dev: Device, map: Map, tx: Sender<Vec<Contact>>, id_base: i32) 
                             slots[0].reported = false;
                         } else {
                             if slots[0].active && slots[0].reported {
-                                out.push(Contact {
-                                    id: slots[0].id,
-                                    x: 0,
-                                    y: 0,
-                                    major: 0.0,
-                                    phase: Phase::End,
-                                });
+                                let s = &slots[0];
+                                out.push(lift(s.id, s.rx, s.ry));
                             }
                             slots[0].active = false;
                             slots[0].reported = false;
@@ -440,15 +435,9 @@ fn process_frame_a(
         };
         result.push((id, x, y, major));
     }
-    for (i, &(id, _, _, _)) in prev.iter().enumerate() {
+    for (i, &(id, x, y, _)) in prev.iter().enumerate() {
         if !used[i] {
-            out.push(Contact {
-                id,
-                x: 0,
-                y: 0,
-                major: 0.0,
-                phase: Phase::End,
-            });
+            out.push(lift(id, x, y));
         }
     }
     *prev = result;
@@ -523,6 +512,28 @@ fn hex_bit(words: &str, bit: u32) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn protocol_a_lift_keeps_the_last_logical_position() {
+        use super::*;
+        let map = Map {
+            lw: 1280.0, lh: 720.0, xmin: 0.0, xmax: 2560.0, ymin: 0.0, ymax: 1440.0,
+            xcode: AbsoluteAxisCode::ABS_MT_POSITION_X, ycode: AbsoluteAxisCode::ABS_MT_POSITION_Y,
+            mcode: AbsoluteAxisCode::ABS_MT_TOUCH_MAJOR, mmin: 0.0, mmax: 0.0,
+            has_major: false, has_tracking: false, is_mt: true,
+        };
+        let mut prev = Vec::new();
+        let mut next = 42;
+        let mut out = Vec::new();
+        for x in [1280, 1284] {
+            let point = Pending { x: Some(x), y: Some(200), major: 0 };
+            process_frame_a(&mut prev, &mut next, &[point], &map, &mut out);
+        }
+        process_frame_a(&mut prev, &mut next, &[], &map, &mut out);
+        let lift = out.last().unwrap();
+        assert!(lift.phase == Phase::End);
+        assert_eq!((lift.id, lift.x, lift.y), (42, 642, 100));
+    }
+
     #[test]
     fn evdev_scan_no_panic() {
         // 本机可能没有触摸屏；只要枚举不 panic 即算通过（日志会打印发现的设备）

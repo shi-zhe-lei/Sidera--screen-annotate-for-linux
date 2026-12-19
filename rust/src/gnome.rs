@@ -58,6 +58,12 @@ pub struct Prepared { stream: UnixStream, hello: Value }
 pub fn prepare() -> Result<Option<Prepared>, Box<dyn std::error::Error>> {
     let Some(mut stream) = connect_socket("bridge.sock")? else { return Ok(None) };
     let hello = read_hello(&mut stream)?;
+    // Disk files may already be current while Shell still runs the old modules.
+    if hello["capabilities"]["toolCursor"] != true {
+        let warning = "GNOME 当前加载的扩展不支持工具光标，白板 Alt+F4 也可能不可用。请确认已更新用户扩展，保存工作后注销并重新登录。";
+        crate::diag_log::warn(warning);
+        log::warn!("{warning}");
+    }
     Ok(Some(Prepared { stream, hello }))
 }
 
@@ -149,6 +155,10 @@ struct GnomePlat {
     monitor: RefCell<Monitor>, transport: Transport,
     back: RefCell<Pixmap>, dirty: RefCell<BTreeSet<(u32, u32)>>,
     input: RefCell<(Vec<IRect>, bool)>, input_dirty: Cell<bool>,
+    board_input: Cell<bool>,
+    tool_cursor: bool,
+    cursor: Cell<crate::cursor::ToolCursor>,
+    cursor_dirty: Cell<bool>,
     commands: RefCell<VecDeque<Value>>, fullscreen: Cell<bool>,
     wps_presentation: Cell<bool>,
     keyboard: bool, hotkey: bool,
@@ -158,6 +168,9 @@ impl GnomePlat {
         Self { monitor: RefCell::new(monitor), transport,
             back: RefCell::new(Pixmap::new(1, 1).unwrap()), dirty: RefCell::new(BTreeSet::new()),
             input: RefCell::new((Vec::new(), false)), input_dirty: Cell::new(true),
+            board_input: Cell::new(false),
+            tool_cursor: capabilities["toolCursor"] == true,
+            cursor: Cell::new(crate::cursor::ToolCursor::Inherit), cursor_dirty: Cell::new(false),
             commands: RefCell::new(VecDeque::new()), fullscreen: Cell::new(false),
             wps_presentation: Cell::new(false),
             keyboard: capabilities["keyboard"] == true, hotkey: capabilities["hotkey"] == true }
@@ -173,6 +186,7 @@ impl GnomePlat {
             self.dirty.borrow_mut().insert((x, y));
         } }
         self.input_dirty.set(true);
+        self.cursor_dirty.set(self.tool_cursor);
         self.commands.borrow_mut().clear();
         self.wps_presentation.set(false);
     }
@@ -183,6 +197,9 @@ impl GnomePlat {
     }
 }
 impl Backend for GnomePlat {
+    fn set_tool_cursor(&self, cursor: crate::cursor::ToolCursor) {
+        if self.tool_cursor && self.cursor.replace(cursor) != cursor { self.cursor_dirty.set(true); }
+    }
     fn as_any(&self) -> &dyn std::any::Any { self }
     fn description(&self) -> &'static str { "GNOME 原生 Wayland" }
     fn screen_size(&self) -> (i32, i32) { let m = self.monitor.borrow(); (m.w, m.h) }
@@ -205,6 +222,9 @@ impl Backend for GnomePlat {
         true
     }
     fn set_text_input(&self, on: bool) { self.command(json!({"type":"text_input", "enabled":on})); }
+    fn set_whiteboard_input(&self, on: bool) {
+        if self.board_input.replace(on) != on { self.input_dirty.set(true); }
+    }
     fn set_input_region(&self, rects: &[IRect], full: bool) {
         let old = self.input.borrow();
         let equal = old.1 == full && old.0.len() == rects.len() && old.0.iter().zip(rects).all(|(a,b)|
@@ -234,7 +254,7 @@ impl Backend for GnomePlat {
     }
     fn flush(&self) {
         let dirty = self.dirty.borrow();
-        if dirty.is_empty() && !self.input_dirty.get() && self.commands.borrow().is_empty() { return; }
+        if dirty.is_empty() && !self.input_dirty.get() && !self.cursor_dirty.get() && self.commands.borrow().is_empty() { return; }
         let m = self.monitor.borrow();
         let mut batch = Vec::new();
         if !dirty.is_empty() {
@@ -256,12 +276,22 @@ impl Backend for GnomePlat {
             let input = self.input.borrow();
             let rects: Vec<_> = input.0.iter().map(|r| [r.x,r.y,r.w,r.h]).collect();
             batch.push(control(&json!({"type":"input","generation":m.generation,"index":m.index,"full":input.1,
-                "rects":rects})));
+                "rects":rects,"whiteboard":self.board_input.get()})));
+        }
+        // Only the shape crosses the bridge. Shell positions it on local motion events.
+        if self.cursor_dirty.get() {
+            let image = self.cursor.get().image(m.scale);
+            let (size, x, y) = image.as_ref().map_or((0, 0, 0), |i| (i.bitmap.width(), i.hot.0 as u32, i.hot.1 as u32));
+            let mut bytes = Vec::new();
+            for v in [m.generation, m.index, size, x, y] { bytes.extend_from_slice(&v.to_be_bytes()); }
+            if let Some(image) = image { bytes.extend_from_slice(image.bitmap.data()); }
+            batch.push(packet(3, &bytes));
         }
         for command in self.commands.borrow().iter() { batch.push(control(command)); }
         drop(dirty);
         if self.transport.send(batch) {
             self.dirty.borrow_mut().clear(); self.input_dirty.set(false); self.commands.borrow_mut().clear();
+            self.cursor_dirty.set(false);
         }
     }
 }
@@ -325,6 +355,7 @@ pub fn run(prepared: Prepared, fonts: Fonts, icon: Option<Pixmap>, icon_big: Opt
                 value["y"].as_i64().unwrap_or(0).clamp(-32768,32768) as i32);
             match kind {
                 "motion" => desktop.motion(id,x,y),
+                "close_whiteboard" => desktop.exit_whiteboard(id),
                 "value_key" => {
                     use crate::value_input::Key;
                     let key = match value["key"].as_str().unwrap_or_default() {

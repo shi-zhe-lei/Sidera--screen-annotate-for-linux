@@ -5,6 +5,52 @@
 use tiny_skia::{BlendMode, Color, FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Shader, Stroke, Transform};
 
 use crate::app::App;
+use crate::ui::{region_origin, R};
+
+/// Only the first pen contact outside the palette can be a dismissal.
+/// Rasterize it incrementally in a small transparent tile aligned with the
+/// physical canvas. Neither undo nor the page cache sees tentative pixels.
+pub(crate) struct PenPreview {
+    pub touch: Option<i32>,
+    pub bounds: R,
+    origin: (i32, i32),
+    slop: i32,
+    tile: Pixmap,
+    transform: Transform,
+}
+
+impl PenPreview {
+    pub fn new(app: &App, origin: (i32, i32), touch: Option<i32>, stylus: bool) -> Option<Self> {
+        if !app.pen_tap.enabled { return None; }
+        let slop = if touch.is_some() && !stylus { app.pen_tap.finger_px } else { app.pen_tap.pointer_px };
+        let pad = slop + app.pen_width() + 2;
+        let (x, y) = (origin.0 - pad, origin.1 - pad);
+        let bounds = R { x, y, w: 2 * pad, h: 2 * pad };
+        let (transform, w, h) = region_origin(app, x, y, x + bounds.w, y + bounds.h);
+        Some(Self { touch, bounds, origin, slop, tile: Pixmap::new(w, h)?, transform })
+    }
+
+    pub fn moved(&self, at: (i32, i32)) -> bool {
+        let dx = self.origin.0.abs_diff(at.0);
+        let dy = self.origin.1.abs_diff(at.1);
+        let r = self.slop as u32;
+        dx > r || dy > r || dx * dx + dy * dy > r * r
+    }
+
+    pub fn blit(&self, pm: &mut Pixmap, tr: Transform) {
+        pm.draw_pixmap((tr.tx - self.transform.tx) as i32, (tr.ty - self.transform.ty) as i32,
+            self.tile.as_ref(), &tiny_skia::PixmapPaint::default(), Transform::identity(), None);
+    }
+}
+
+pub(crate) fn confirm_pen_preview(app: &mut App) {
+    let Some(preview) = app.pen_preview.take() else { return };
+    let (x, y) = (-preview.transform.tx as i32, -preview.transform.ty as i32);
+    app.begin_undo();
+    app.save_undo_rect(x, y, x + preview.tile.width() as i32, y + preview.tile.height() as i32);
+    preview.blit(&mut app.canvas, Transform::identity());
+    app.page_has_ink = true;
+}
 
 fn solid(color: Color, blend: BlendMode) -> Paint<'static> {
     Paint {
@@ -184,9 +230,13 @@ pub fn stroke_segment(app: &mut App, a: (i32, i32), b: (i32, i32), erase: bool, 
 }
 
 pub fn stroke_tapered(app: &mut App, a: (i32, i32), b: (i32, i32), w0: i32, w1: i32) {
+    let c = app.pen_color();
+    if let Some(preview) = &mut app.pen_preview {
+        pen_tapered(&mut preview.tile, c, a, b, w0, w1, preview.transform);
+        return;
+    }
     save_stroke_undo(app, a, b, w0.max(w1));
     app.page_has_ink = true;
-    let c = app.pen_color();
     let tf = scale_tf(app);
     pen_tapered(&mut app.canvas, c, a, b, w0, w1, tf);
 }
