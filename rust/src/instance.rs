@@ -1,6 +1,6 @@
 //! Serialize startup before inspecting/removing the single-instance socket.
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::ops::Deref;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -12,6 +12,33 @@ pub struct Instance { listener: UnixListener, path: PathBuf, _lock: File }
 impl Deref for Instance { type Target = UnixListener; fn deref(&self) -> &UnixListener { &self.listener } }
 impl Drop for Instance { fn drop(&mut self) { let _ = fs::remove_file(&self.path); } }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum Wake { Show, Toggle, Refresh }
+
+impl Instance {
+    /// Launchers close the stream after writing the command. A legacy empty
+    /// connection still refreshes the overlay, without starting a ripple.
+    pub fn poll_wake(&self) -> Option<Wake> {
+        let (peer, _) = self.accept().ok()?;
+        let mut bytes = [0; 7];
+        let mut used = 0;
+        if peer.set_read_timeout(Some(Duration::from_millis(20))).is_ok() {
+            let mut peer = peer;
+            while used < bytes.len() {
+                match peer.read(&mut bytes[used..]) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => used += n,
+                }
+            }
+        }
+        Some(match &bytes[..used] {
+            b"show" => Wake::Show,
+            b"toggle" => Wake::Toggle,
+            _ => Wake::Refresh,
+        })
+    }
+}
+
 pub fn runtime_directory() -> PathBuf {
     let uid = unsafe { libc::geteuid() };
     dirs::runtime_dir()
@@ -20,7 +47,7 @@ pub fn runtime_directory() -> PathBuf {
 }
 
 /// Check the GUI lock without connecting to the single-instance socket.
-/// Connecting would be accepted as a "show" command by the running instance.
+/// Connecting would cause a refresh in the running instance.
 pub fn running() -> bool {
     let lock_path = runtime_directory().join("sidera.lock");
     let Ok(file) = OpenOptions::new().read(true).write(true).open(lock_path) else {
@@ -91,17 +118,20 @@ fn acquire_in(directory: &Path, command: &[u8]) -> io::Result<Option<Instance>> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Read;
     #[test]
     fn contenders_wake_owner_without_unlinking_and_stale_socket_recovers() {
         let directory = std::env::temp_dir().join(format!("sidera-instance-test-{}", std::process::id()));
         let owner = acquire_in(&directory, b"show").unwrap().unwrap();
+        assert_eq!(owner.poll_wake(), None, "the initial launch never wakes itself");
         let inode = fs::metadata(&owner.path).unwrap().ino();
         assert!(acquire_in(&directory, b"toggle").unwrap().is_none());
         assert_eq!(fs::metadata(&owner.path).unwrap().ino(), inode);
-        let (mut peer, _) = owner.accept().unwrap();
-        let mut message = String::new(); peer.read_to_string(&mut message).unwrap();
-        assert_eq!(message, "toggle");
+        assert_eq!(owner.poll_wake(), Some(Wake::Toggle));
+        assert!(acquire_in(&directory, b"show").unwrap().is_none());
+        assert_eq!(owner.poll_wake(), Some(Wake::Show));
+        drop(UnixStream::connect(&owner.path).unwrap());
+        assert_eq!(owner.poll_wake(), Some(Wake::Refresh));
+        assert_eq!(owner.poll_wake(), None);
         drop(owner);
         let stale = UnixListener::bind(directory.join("sidera.sock")).unwrap();
         drop(stale);
