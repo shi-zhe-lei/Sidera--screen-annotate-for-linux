@@ -2,7 +2,7 @@
 
 [当前课堂预览](../../../README.md#界面预览) · [旧首页与实机截图](../screenshots/README.md) · [文档目录](../../README.md)
 
-本目录保留历次界面设计的静态样张，可用于对照布局变化。按钮位置、图标、署名和默认值以所查版本的程序为准。[3.3 正式版图库](../readme/3.3-stable/)收录了课件、白板、设置和工具栏的预览。首页的两张[主线白板图](../readme/3.3-main/)显示最新的「背景色」按钮。[RC1 图库](../readme/3.3-rc1/)保留用于对照。
+本目录保留历次界面设计的静态样张，可用于对照布局变化。按钮位置、图标、署名和默认值以所查版本的程序为准。[3.3 正式版图库](../readme/3.3-stable/)收录了课件、白板、设置和工具栏的预览。[后续界面示例](../readme/3.3-main/)包括白板「背景色」按钮和[工具栏启动位置](../readme/3.3-main/toolbar-startup-position.png)。[RC1 图库](../readme/3.3-rc1/)保留用于对照。
 
 ## 生成当前代码的预览
 
@@ -23,7 +23,10 @@ printf '%s\n' "$preview"
 ### 核对拖拽和署名
 
 - [左右工具栏的拖拽反馈](../readme/3.3-stable/drag-feedback.png)展示常态、按住、拖动和松开。检查上下短横条是否同时高亮，松手后工具栏是否停在拖动后的位置。
-- [启动页](../readme/3.3-stable/startup.png)展示等待 WPS 演示时的状态。检查底部署名与[关于页](../../SETTINGS_DESIGN.md)是否一致，名字和角色是否完整显示。
+- [浅色启动页](startup-light.png)和[深色启动页](startup-dark.png)展示等待 WPS 演示时的状态。图标与 Sidera 字标居中，底部左侧显示版本号，右侧显示署名。窄屏只显示项目作者，完整分工见[关于页](../../SETTINGS_DESIGN.md)。
+
+- [清空后的恢复按钮](classroom-restore-transition.png)展示合并与分开时的中间帧。[白板工具](whiteboard-tools.png)对照空白页和有图形的页面。核对两端拖动条时还要切换白板和绿板。
+- [放映上一步](classroom-previous-step.png)对照放映起点与已有动画步的状态。请在 WPS 中另行核对返回行为。
 
 ## 历史样张
 
@@ -32,7 +35,7 @@ printf '%s\n' "$preview"
 | 课堂与色板 | [浅色](classroom.png) · [深色](classroom-dark.png) |
 | 工具栏 | [按钮状态与收起](toolbar-dark.png) · [启动时展开](startup-reveal.png) |
 | 设置 | [常规尺寸](settings.png) · [小屏深色](settings-small-dark.png) · [窄屏](settings-small-narrow.png) |
-| 启动与主题 | [启动页](startup.png) · [深色主题组合](themes-dark.png) |
+| 启动与主题 | [启动页](startup.png) · [3.3 原版插画](../readme/3.3-stable/startup.png) · [深色主题组合](themes-dark.png) |
 | 选页 | [页码拨轮](page-wheel.png) |
 
 浅色课堂图展示「开始放映」，深色图展示 Esc。不能只凭 Esc 判断联动状态，详见[按钮与页码状态](../../../wps-addin/README.md#按钮与页码状态)。课件背景随示例变化，白板底色由用户独立选择。

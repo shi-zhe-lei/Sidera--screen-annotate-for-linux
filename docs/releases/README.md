@@ -2,7 +2,21 @@
 
 [下载与安装](../../README.md#安装与开始使用) · [更新记录](../../CHANGELOG.md) · [测试与验收](../TEST_ENVIRONMENT.md) · [历史审查](../audit/README.md)
 
-选安装包时，先看 [README 的系统与架构表](../../README.md#安装与开始使用)。要查某次发行到底包含哪些文件，请打开[Sidera 发布页](https://github.com/offduckling4825/Sidera--screen-annotate-for-linux/releases)，按完整标签核对附件。仓库中只为部分版本单独保存了发布说明。
+选安装包时，先看 [README 的系统与架构表](../../README.md#安装与开始使用)。要查某次发行到底包含哪些文件，请打开[Sidera 发布页](https://github.com/offduckling4825/Sidera-annotation/releases)，按完整标签核对附件。仓库中只为部分版本单独保存了发布说明。
+
+## 3.3 Electro stable.1
+
+[发行页](https://github.com/offduckling4825/Sidera-annotation/releases/tag/v3.3-Electro-stable.1) · [安装包和 DEB 校验值](../../README.md#安装与开始使用) · [Windows ZIP 校验值](../../windows/README.md#当前状态) · [功能变化](../../CHANGELOG.md)
+
+2026-12-19 发布的 `v3.3-Electro-stable.1` 指向 [`2e7e24c`](https://github.com/offduckling4825/Sidera-annotation/commit/2e7e24c204e7622d961d3e7b1a2fa1be11707a9e)。附件包括 Linux 双架构各三种格式，以及 Windows x64 的 ZIP。核对文件时留意下表中的标点和架构名。
+
+| 来源 | 版本或文件名示例 |
+| --- | --- |
+| Cargo | `3.3.0-Electro-stable.1` |
+| DEB | `sidera_3.3-Electro-stable.1_arm64.deb` |
+| RPM | `sidera-3.3-Electro.stable.1.aarch64.rpm` |
+| Arch | `sidera-3.3_electro_stable.1-1-aarch64.pkg.tar.zst` |
+| Windows | `sidera-windows-x64.zip`，不同标签下文件名相同 |
 
 ## 维护者核对入口
 
@@ -13,7 +27,7 @@
 | 本地交叉构建、实际依赖和测试报告 | [打包与构建输入](../TEST_ENVIRONMENT.md#打包与构建输入) |
 | Windows x64 产物及实机验证 | [Windows 工作区](../../windows/README.md) |
 
-标签、包名和 Cargo 版本的写法可能不同。例如 3.3 正式版的标签为 `v3.3-Electro-stable`，DEB 版本为 `3.3-Electro-stable`，Rust 清单使用 `3.3.0-Electro-stable`。核对时还要比对源提交与实际文件的 SHA-256。同名 ZIP 也可能来自不同版本。
+需要回退到 [3.3 首个正式版](https://github.com/offduckling4825/Sidera-annotation/releases/tag/v3.3-Electro-stable)时，按该标签重新核对文件名与校验值。
 
 ## 历史版本
 

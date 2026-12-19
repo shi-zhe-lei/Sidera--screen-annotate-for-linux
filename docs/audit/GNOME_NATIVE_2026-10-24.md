@@ -1,6 +1,6 @@
 # GNOME 原生扩展与 Wayland 功能补齐
 
-> **[历史审查](README.md)** · 这里记录 GNOME 桥首次部署和扩展加载问题。安装前请查看[当前扩展说明](../../compat/gnome-extension/README.md)和[测试范围](../TEST_ENVIRONMENT.md#环境与支持边界)，勿沿用旧扩展文件。
+> **[历史审查](README.md)** · 此处记录 GNOME 桥首次部署和扩展加载问题。当前版本还需核对[光标能力协商](../../compat/gnome-extension/README.md#本地协议-v1)与[扩展升级步骤](../../compat/gnome-extension/README.md#安装与切换)。
 
 日期：2026-10-24。分支 `custom`，基于已有未提交兼容性/WPS 修改继续；记录时尚未提交。本阶段新增 GNOME 原生扩展，桌面交互另行验证。
 

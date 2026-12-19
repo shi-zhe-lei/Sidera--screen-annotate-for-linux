@@ -4,7 +4,7 @@
 
 ## 私密报告
 
-如果项目已启用 GitHub 私密报告，请通过 [Report a vulnerability](https://github.com/offduckling4825/Sidera--screen-annotate-for-linux/security/advisories/new)。如果无法访问，请通过 [Issues](https://github.com/offduckling4825/Sidera--screen-annotate-for-linux/issues) 仅询问私密联系方式，切勿公开漏洞细节或原始日志。
+如果项目已启用 GitHub 私密报告，请通过 [Report a vulnerability](https://github.com/offduckling4825/Sidera-annotation/security/advisories/new)。如果无法访问，请通过 [Issues](https://github.com/offduckling4825/Sidera-annotation/issues) 仅询问私密联系方式，切勿公开漏洞细节或原始日志。
 
 报告请包括安装包来源、版本或提交、桌面与后端、影响范围以及最小复现步骤。使用无敏感信息的测试文档。删除个人路径、密码、令牌、真实课件和学生信息。项目由社区维护，目前没有固定的响应时限、修复期限或漏洞奖励承诺。
 
@@ -13,13 +13,14 @@
 | 涉及的版本或组件 | 报告时请注明 |
 | --- | --- |
 | 从 `main` 构建的开发版 | 提交号、平台、启动入口和是否自行修改过源码 |
-| [Sidera 发行包](https://github.com/offduckling4825/Sidera--screen-annotate-for-linux/releases) | 发行标签、包名、架构和下载地址。若涉及多个平台，请列出已核实的环境。 |
+| [Sidera 发行包](https://github.com/offduckling4825/Sidera-annotation/releases) | 发行标签、包名、架构和下载地址。若涉及多个平台，请列出已核实的环境。 |
 | [历史定制包](docs/releases/README.md)、旧 C++ 版或学校离线套件 | 原包名与版本。请注明具体的分发来源，以便区分项目版本和衍生版本。 |
 | WPS、桌面环境和第三方组件 | 区分星罗主程序、加载项、扩展与系统组件，注明各自版本。 |
 
 ## 权限与已知边界
 
 - **桌面输入。** 以普通桌面用户运行。Linux [DEB 脚本](rust/build_deb.sh)会安装面向 `event*` 和 `uinput` 的 udev 规则，涉及输入设备读取和按键模拟。在多用户教室请评估登录账号的设备权限。
+- **桌面快捷方式。** 当前 Linux 安装包按启动命令识别旧入口。遇到同名文件、符号链接或共享账号时，先查看[桌面入口说明](README.classroom.md#桌面配置)。反馈时请隐去个人路径、命令中的私有参数和账号信息。
 - **进程屏蔽。** 启用后，匹配规则的进程可能被暂停。共用电脑应核对规则，关闭后确认相关程序已恢复。见[实现](rust/src/process_block.rs)。
 - **WPS 本地桥。** Rust 版通过 `127.0.0.1:16666` 与[加载项](wps-addin/README.md)通信。不要将该端口转发到外部网络。请求检查不能替代身份认证，现有边界见[问题 S12](docs/ISSUES.md#s12--http-会话与资源边界不足)。
 - **GNOME 扩展。** [原生扩展](compat/gnome-extension/README.md)运行在当前用户的 GNOME Shell 中。与主程序间的本地通信不能隔离同一用户权限下的其他进程。

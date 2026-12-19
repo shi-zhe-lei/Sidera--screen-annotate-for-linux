@@ -4,6 +4,8 @@
 
 本指南介绍 Sidera `main` 分支的 Rust 实现。先在「设置 → 关于」核对版本。下载的安装包、正在阅读的分支和教室里实际运行的版本可能不同。
 
+[3.3 stable.1 的发行记录](releases/README.md#33-electro-stable1)列出安装包、标签与校验值。核对桌面快捷方式、启动位置或开发者选项时，请先看[未发布改动](../CHANGELOG.md#未发布)。
+
 ## 上课与部署
 
 | 我想做什么 | 从哪里开始 |
@@ -11,6 +13,8 @@
 | 给 Linux 教室安装、升级或卸载星罗 | [教室部署指南](../README.classroom.md) · [安装后试讲](../README.classroom.md#试讲验收) |
 | 在 Windows 电脑使用星罗 | [Windows 版](../windows/README.md) |
 | 从当前页放映，找回页码和翻页按钮 | [WPS 联动](../wps-addin/README.md) · [按钮与页码状态](../wps-addin/README.md#按钮与页码状态) |
+| 限时练习、暂停和重置 | [课堂计时器](SETTINGS_DESIGN.md#课堂计时器) |
+| 调整掌擦或轻点关闭画笔面板的灵敏度 | [开发者选项](SETTINGS_DESIGN.md#开发者选项) |
 | 调整工具栏、白板和主题 | [设置指南](SETTINGS_DESIGN.md) · [深色模式](DARK_MODE.md) |
 | 在 GNOME Wayland 上使用原生入口 | [安装和更新扩展](../compat/gnome-extension/README.md) |
 | 排查没有笔迹、无法点按或启动失败 | [先收集诊断信息](../README.classroom.md#排查与反馈) · [已知问题](ISSUES.md) · [验证范围](TEST_ENVIRONMENT.md) |

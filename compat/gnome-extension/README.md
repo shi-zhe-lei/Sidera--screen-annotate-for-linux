@@ -6,6 +6,8 @@
 
 ## 安装与切换
 
+在当前源码生成的系统包中，桌面只放一个自动选择后端的 **Sidera** 入口。手动选择 GNOME 原生或兼容模式时请打开应用菜单。安装包与旧版 U 盘工具的差异见[教室部署指南](../../README.classroom.md#桌面配置)。
+
 先安装完整的 [Rust 版星罗](../../README.md#安装与开始使用)。在登录 GNOME 的**普通用户**终端运行下面的命令，不要使用 `sudo`。
 
 ```sh
@@ -14,7 +16,9 @@ sidera-gnome-install
 
 从源码安装扩展时，可在仓库根目录运行 `python3 compat/gnome-extension/install.py`。[安装器](install.py)需要 Python 3.9 或更高版本及 `glib-compile-schemas`、`gsettings`、`gnome-extensions`。它将扩展复制到当前用户的 `gnome-shell/extensions/`，编译设置 schema，保留其他扩展并登记启用。旧版本备份在 `${XDG_DATA_HOME:-$HOME/.local/share}/sidera/extension-backups/`。
 
-首次安装或更新后，**保存工作，注销并重新登录**。安装器不会重启 Shell 或自动运行星罗。每次切换入口前，请先保存需要的批注并退出正在运行的实例。不同入口共用设置、WPS 联动和单实例锁。
+首次安装或更新扩展后，**保存工作，注销并重新登录**。仅重启星罗，GNOME Shell 仍可能使用上次登录时加载的代码。每次切换入口前，请先保存需要的批注并退出正在运行的实例。不同入口共用设置、WPS 联动和单实例锁。
+
+更新 DEB、RPM 或 Arch 软件包时，安装脚本会为识别到的桌面用户检查已有扩展。即使版本号相同，只要脚本或设置文件有变化，也会先备份再更新，保留原有的启用状态。未安装扩展的账户不会自动安装。共用电脑上的其他账户可分别运行 `sidera-gnome-install --update-existing`。
 
 | 应用菜单 | 启动行为 |
 | --- | --- |
@@ -23,6 +27,7 @@ sidera-gnome-install
 | **Sidera（兼容模式）** | `SIDERA_BACKEND=x11`，走 X11 或 XWayland 路径，参见[兼容性记录](../../docs/audit/COMPATIBILITY_2026-10-24.md) |
 
 - `Ctrl+Shift+D` 切换画笔和光标。日常退出可用托盘菜单或星罗设置中的退出按钮。
+- 在白板上按 `Alt+F4` 退出白板。画笔和橡皮擦在画布上各有自己的光标，移到工具栏上恢复箭头。
 - `Ctrl+Shift+Escape` 紧急断开原生客户端、释放输入区域，未保存的批注会丢失。
 - `sidera-gnome-install --disable` 禁用扩展。可随后从菜单选择兼容模式。
 
@@ -50,7 +55,9 @@ sidera-gnome-install
 
 [扩展桥](bridge.js)与 [Rust 原生后端](../../rust/src/gnome.rs)通过 Unix 套接字 `$XDG_RUNTIME_DIR/sidera-gnome/bridge.sock` 传输画面与输入。每次服务一个原生客户端。目录权限为 `0700`，套接字权限为 `0600`，两端核对 UID。
 
-每包：4 字节大端长度（包括类型字节）、1 字节类型、负载。控制消息类型 1 为 UTF-8 JSON，最多 64 KiB；类型 2 为像素块，单包最多 1 MiB。像素块头为 8 个大端 u32：`generation, output index, full width, full height, x, y, width, height`；随后为预乘 RGBA8888。块起点按 256 对齐，边界块按剩余尺寸截断。
+每包由 4 字节大端长度（包括类型字节）、1 字节类型和负载组成。控制消息类型 1 为 UTF-8 JSON，最多 64 KiB。类型 2 为像素块，单包最多 1 MiB。像素块头包含 8 个大端 u32（`generation, output index, full width, full height, x, y, width, height`），随后为预乘 RGBA8888。块起点按 256 对齐，边界块按剩余尺寸截断。
+
+扩展在 `hello` 中声明 `toolCursor` 后，星罗才会发送类型 3 的光标图像。头部包含 5 个大端 u32（`generation, output index, size, hotspot x, hotspot y`），随后为正方形预乘 RGBA8888 图像。尺寸为 0 时恢复系统光标。白板通过 `input.whiteboard` 请求按键焦点，扩展收到 `Alt+F4` 后发送 `close_whiteboard`。
 
 扩展先发送 `hello(protocol=1, generation, monitors, capabilities)`。Rust 每屏发送 `begin`、像素块、`end`，再提交 `input` 点击矩形；扩展只在完整帧结束时更新图像。显示配置改变会增加 generation；两端丢弃旧版本的输入/渲染命令。`ping/state` 维持连接并更新当前全屏输出。其他控制包括截图、按键、右键和文本输入。兼容的 `StartShow` 按键请求需要 WPS 演示位于前台。输入事件包含逻辑屏 ID 和局部逻辑坐标。
 
@@ -81,7 +88,8 @@ node --test compat/gnome-extension/tests/chrome.test.mjs \
 4. 分数缩放、改变分辨率、返回有笔迹的旧页；多屏拖动工具栏、拔插投影仪后恢复。
 5. 长按 3 秒、双指/手掌、设备移除；锁屏/解锁与概览后恢复穿透。
 6. 在选页框中用滚轮换页，再切回光标，检查原文档能否正常滚动。
-7. 保存需要的批注，最后验证紧急快捷键和扩展停用。
+7. 在课件先写一笔，进入白板后分别用退出按钮和 `Alt+F4` 返回，确认可以继续撤销课件笔迹。画笔和橡皮移到侧栏时应显示箭头。
+8. 保存需要的批注，最后验证紧急快捷键和扩展停用。
 
 <details>
 <summary>早期扩展版本的兼容性修复与依据</summary>

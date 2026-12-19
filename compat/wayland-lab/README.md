@@ -14,6 +14,12 @@
 
 测试窗口内可按 `Ctrl+Shift+D` 切换画笔与光标，或点「关闭 Sidera」只关闭测试实例。200% 下可向下滚动面板。XWayland 对照仍运行在 Wayland 桌面中，不能代替原生 X11 会话验收。GNOME 本身仍不提供 layer-shell；安装测试桌面不会使 GNOME 获得该协议。
 
+## 对照两种显示路径
+
+从 stable.1 起，layer-shell 默认用 CPU 上屏。记录实际渲染后端、缩放和显示输出。若要测试实验性 GPU，再按[渲染设置](../../docs/SETTINGS_DESIGN.md#页面预览缓存与渲染)单独启动一次。GNOME 原生入口使用[独立扩展](../gnome-extension/README.md)。
+
+在两条路径各写一笔，进入白板，检查上下拖动条、画笔和橡皮光标。按 `Alt+F4` 后应回到原页，并可撤销先前的笔迹。XWayland 下另记桌面环境是否截获快捷键。
+
 ## 安装与日志
 
 [测试面板](panel.py)直接运行 `/usr/bin/sidera`。请先安装要测试的 Rust 版星罗，单独编译出的 `rust/target/release/sidera` 不会自动被选中。目标会话需要有效的 `WAYLAND_DISPLAY`。以下命令从仓库根目录运行。

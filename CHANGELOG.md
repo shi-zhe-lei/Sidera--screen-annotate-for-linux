@@ -1,10 +1,26 @@
 # 更新记录
 
-这里记录 Sidera 的功能变化与修复。各节日期沿用开发记录，实际发布时间、预发布标记和附件以 [Sidera Releases](https://github.com/offduckling4825/Sidera--screen-annotate-for-linux/releases) 为准。标为「开发记录」的条目按改动归档，不代表单独发行的安装包。
+这里记录 Sidera 的功能变化与修复。各节日期沿用开发记录，实际发布时间、预发布标记和附件以 [Sidera Releases](https://github.com/offduckling4825/Sidera-annotation/releases) 为准。标为「开发记录」的条目按改动归档，不代表单独发行的安装包。
 
 [下载安装](README.md#安装与开始使用) · [版本与构建记录](docs/releases/README.md) · [已知问题](docs/ISSUES.md)
 
-## 未发布 · 2026-12-12
+## 未发布
+
+- 打开画笔面板后，轻点画布可关掉面板。直接写字会保留起笔部分。轻点判定和手掌擦除参数集中到「开发者选项」。
+- 清空后，画笔和橡皮共用两格高的「恢复」。需要放弃恢复时，可在橡皮面板点「彻底清除」，立即生效。
+- 工具栏可设置启动位置。调大小时画笔和橡皮面板同步缩放。写到工具栏下方时，只隐藏碰到的那一侧，移开后原位显示。
+- 鼠标指针跟随工具切换，擦除中显示主题色。白板只在当前页有可编辑图形时提供光标。修复白板拖动点对比度过低、退出白板后课件撤销不可用及部分桌面下 `Alt+F4` 无效的问题。
+- WPS 能确认没有上一步时，放映上箭头变灰。页内动画仍可逐步退回。
+- 更新启动画面。重复点击托盘时保留设置进度，再次启动时用波纹提示现有工具栏和设置窗口。
+- Linux 的 DEB、RPM、Arch 包为桌面用户创建一个自动选择显示模式的 Sidera 快捷方式，应用菜单保留三个入口。旧版 U 盘套件的快捷方式单独管理。
+- Windows 修复 GPU 首帧提交时的重复借用和透明区域阻挡鼠标点击的问题。
+
+## 3.3-Electro-stable.1 · 稳定修订版（2026-12-19）
+
+[发行页与安装包](https://github.com/offduckling4825/Sidera-annotation/releases/tag/v3.3-Electro-stable.1) · [附件与版本核对](docs/releases/README.md#33-electro-stable1)
+
+- 新增课堂计时器，默认关闭。在「设置 → 常规」启用后，可从左右工具栏启动、暂停、继续或重置倒计时。
+- 改进 Plasma Wayland 的大触点识别、多指书写和 WPS 前台判断。layer-shell 默认使用 CPU 上屏，实验性 GPU 路径减少了拖动白板图形时的重绘。
 
 - 连点侧栏上下箭头时保持翻页键位置。光标模式下停止连点后，画笔组等 600 毫秒展开或 900 毫秒收起。其他方式翻页仍立即跟随页面笔迹。
 - 按住白板或 WPS 的选页缩略图时显示按压反馈，移出后松手可取消跳转。
@@ -13,7 +29,7 @@
 
 ## 3.3-Electro-stable · 稳定版（2026-12-12）
 
-[发行页与安装包](https://github.com/offduckling4825/Sidera--screen-annotate-for-linux/releases/tag/v3.3-Electro-stable)
+[发行页与安装包](https://github.com/offduckling4825/Sidera-annotation/releases/tag/v3.3-Electro-stable)
 
 - 白板避让新增 `WM_CLASS=sapientia`：Sapientia 与希沃白板 5（`easinote`）可见时，都会自动收起侧边栏并禁止打开。
 - 诊断信息中的“希沃白板避让”改为“白板避让”，同时覆盖两类白板窗口。
@@ -46,7 +62,7 @@
 
 ## 3.3-Electro-rc.1 页面预览与翻页（2026-12-08）
 
-**候选版** · [发行页与安装包](https://github.com/offduckling4825/Sidera--screen-annotate-for-linux/releases/tag/v3.3-Electro-rc.1)
+**候选版** · [发行页与安装包](https://github.com/offduckling4825/Sidera-annotation/releases/tag/v3.3-Electro-rc.1)
 
 RC1 的「页面预览缓存」默认关闭。RC1 开启后连续翻页再返回可能丢失旧页笔迹，该问题已在 3.3 正式版修复。详见[复现记录 S05](docs/ISSUES.md#s05--页缓存静默丢失与容量差异)。
 
@@ -59,7 +75,7 @@ RC1 的「页面预览缓存」默认关闭。RC1 开启后连续翻页再返回
 
 ## 3.3-Electro-alpha 触屏工具栏与长文档滚动（2026-11-28）
 
-[Alpha 预发布包](https://github.com/offduckling4825/Sidera--screen-annotate-for-linux/releases/tag/v3.3-Electro-alpha) · 以下合并记录从 Alpha 到 RC1 之前的迭代，具体改动以所用标签为准。
+[Alpha 预发布包](https://github.com/offduckling4825/Sidera-annotation/releases/tag/v3.3-Electro-alpha) · 以下合并记录从 Alpha 到 RC1 之前的迭代，具体改动以所用标签为准。
 
 - 触屏工具栏重做：光标、画笔、橡皮可点选或滑动切换，再次点按打开笔尖与橡皮参数。
 - 白板页码预览显示每页缩略图；工具栏收起与放映时按倒计时淡化。

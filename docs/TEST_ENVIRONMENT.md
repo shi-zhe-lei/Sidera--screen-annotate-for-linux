@@ -2,7 +2,7 @@
 
 [本地检查](#可重复执行的代码检查) · [打包核对](#打包与构建输入) · [人工验收](#人工验收矩阵) · [记录模板](#性能目标与结果记录) · [历史审查](audit/README.md)
 
-这里按 **Rust 3.3 正式版** 的源码和工作流整理检查方法。复查某个构建时，先记录提交号、安装包哈希和实际启动入口。编译、隔离测试和课堂实机验收分别记录，同一版本换了架构或桌面也要重新核对。
+这里按 **当前 Rust 源码和工作流**整理检查方法。复查某个构建时，先记录提交号、安装包哈希和实际启动入口。编译、隔离测试和课堂实机验收分别记录，同一版本换了架构或桌面也要重新核对。
 
 ## 环境与支持边界
 
@@ -13,7 +13,7 @@
 | 原生 Wayland | 私有 Sway 检查 layer-shell 缓冲生命周期。[测试桌面](../compat/wayland-lab/README.md)另有完整应用检查 | 具体合成器上的穿透、翻页、截图与剪贴板 |
 | GNOME Wayland | [扩展元数据](../compat/gnome-extension/metadata.json)声明 GNOME 46–50。Node 测试覆盖部分扩展逻辑 | 对应 Shell 版本的加载、启动、拖动及缩放。旧虚拟机记录仅涉及当时的 GNOME 50.1 与旧扩展 |
 | WPS 演示 | [加载项](../wps-addin/README.md)有脚本、登记和状态同步测试 | 所用 WPS 版本的放映、缩略图导出、窗口切换与断线恢复 |
-| Debian 系 amd64 / arm64 | [安装说明](../README.md#安装与开始使用)列出 3.3 正式版两个 DEB 的校验值及依赖 | 目标发行版升级、启动、自启与恢复。历史麒麟教室套件另见[专用离线工具](../tools/usb-kit/README.md) |
+| Debian 系 amd64 / arm64 | [安装说明](../README.md#安装与开始使用)列出 3.3 stable.1 两个 DEB 的校验值及依赖 | 目标发行版升级、启动、自启与恢复。历史麒麟教室套件另见[专用离线工具](../tools/usb-kit/README.md) |
 | Windows x64 | [Windows 工作区](../windows/README.md)有独立构建和打包入口 | 在 Windows 上核对 D3D12 合成、CPU 回退、DPI、穿透、触摸、托盘与 WPS。Linux CI 未覆盖该平台的实机操作 |
 
 <details>
@@ -140,8 +140,8 @@ python3 tools/run_isolated.py --timeout 180 -- \
 
 1. **本机打包。** [Rust DEB 脚本](../rust/build_deb.sh)依次查找 `rust/target/container-<架构>/<目标三元组>/release/sidera`、`rust/target/container-<架构>/release/sidera`、`rust/target/release/sidera`。ARM64 目录名用 `aarch64`。检查脚本打印的输入路径，防止打入早期容器产物。
 2. **交叉构建。** [容器脚本](../rust/build_container.sh)使用外部 `amd64-sysroot/`、匹配版本的 x86_64 Rust 工具链与 bubblewrap。ARM64 还需要 `aarch64-sysroot/`，并先运行 `rustup target add --toolchain 1.93.1 aarch64-unknown-linux-gnu`。交叉产物位于 `rust/target/container-aarch64/aarch64-unknown-linux-gnu/release/`。请记录两个 sysroot 的来源、版本和校验值。
-3. **实际依赖。** [依赖脚本](../tools/deb_dependencies.py)检查 ELF 并使用 dpkg-shlibdeps 计算动态依赖，另加 WPS 登记所需的 Python 3。主机缺少库清单时可能退回固定声明。3.3 正式版发布的两个 DEB 都将 Python 3 列在推荐依赖里。核对打包日志时也请检查成品的 `Depends` 和 `Recommends` 字段。仅修改 control 中的版本无法降低二进制所需的系统库版本。
-4. **发布核对。** [双架构工作流](../.github/workflows/release.yml)计划在原生运行器上执行检查，在 `ubuntu:20.04` 容器内编译和打包。[元数据脚本](../tools/release_metadata.py)检查 ELF 所需的最高 GLIBC 符号版本，上限默认为 2.31。**工作流接受 3.3 正式版标签，但元数据脚本的标签检查仍未覆盖 3.3。** 构建其他标签还需核对容器收到的包版本，详见 [ARM64 指南](releases/ARM64.md#运行前先核对标签)。核对当次任务的报告与文件，不能假定每个发布页都附带 `BUILDINFO`。
+3. **实际依赖。** [依赖脚本](../tools/deb_dependencies.py)检查 ELF 并使用 dpkg-shlibdeps 计算动态依赖，另加 WPS 登记所需的 Python 3。主机缺少库清单时可能退回固定声明。3.3 stable.1 发布的两个 DEB 都将 Python 3 列在推荐依赖里。核对打包日志时也请检查成品的 `Depends` 和 `Recommends` 字段。仅修改 control 中的版本无法降低二进制所需的系统库版本。
+4. **发布核对。** [双架构工作流](../.github/workflows/release.yml)在原生运行器上执行检查，在 `ubuntu:20.04` 容器内编译和打包。[元数据脚本](../tools/release_metadata.py)支持 3.3 标签，并检查 ELF 所需的最高 GLIBC 符号版本，默认上限为 2.31。补建旧标签前，按 [S27](ISSUES.md#s27--ci文档与元数据) 核对容器内的版本来源。
 
 例如，在已构建对应架构 release 程序的 amd64 测试机上，可以加本地后缀打包并只读核对。
 
@@ -149,7 +149,7 @@ python3 tools/run_isolated.py --timeout 180 -- \
 (
   set -eu
   cd rust
-  version=3.3-Electro-stable+local1
+  version=3.3-Electro-stable.1+local1
   SIDERA_VERSION="$version" bash build_deb.sh amd64
   pkg="dist/sidera_${version}_amd64.deb"
   dpkg-deb -f "$pkg" Architecture Version Depends
@@ -165,6 +165,10 @@ python3 tools/run_isolated.py --timeout 180 -- \
 | --- | --- | --- |
 | G01 / G02 | 两侧分别试写、切橡皮、撤销、清空与恢复，覆盖屏幕边缘 | 笔迹连续，清空和恢复只作用于目标页 |
 | G03 | 切换光标，点击底层窗口，再开关侧栏和面板 | 点击穿透正常，无闪烁、残片或失焦 |
+| 画笔与橡皮 | 打开画笔面板，分别轻点、长按、划线，再清空、切换笔和橡皮 | 轻点不留点、不占撤销。划线保留起笔。恢复按钮大小不变。用空白样例验证「彻底清除」立即生效 |
+| 白板往返 | 先在课件写两笔，再进入空白板。分别用退出按钮和 `Alt+F4` 返回 | 白板初始撤销置灰，回到课件后可撤销第二笔。两种主题和两种板色下，左右栏上下端均可见、可拖 |
+| 桌面入口 | 预置改过名称的旧入口、其他同名程序和带自定义参数的入口，再升级、重装和卸载 | 桌面只保留一个自动入口，应用菜单三种入口可见。自定义命令、其他程序与自启动文件不受影响 |
+| 重复启动 | 打开设置并保留未提交的输入，依次点托盘、再次启动程序 | 首次启动无波纹。重复点击保留草稿，重复启动提示两侧工具栏和已打开的设置页 |
 | G04 | 单指、多指、掌擦、按住、拖出按钮、取消 | 无重复笔迹或拖动残留。掌擦另记接触面积上报能力 |
 | G05 / G09 | 白板多页书写和编辑图形，后台切换课件页或结束放映，然后主动退出白板 | 白板打开时保留内容。退出恢复对应课件状态，再进入从空白第 1 页开始 |
 | G06 / G10 | 从第 N 页开始、播放页内动画、用拨轮或输入跳页、点缩略图 | 真正换页时才切换笔迹。预览不误翻页，确认后只跳一次 |

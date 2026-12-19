@@ -4,9 +4,9 @@
 
 # Sidera · 星罗
 
-[![CI](https://github.com/offduckling4825/Sidera--screen-annotate-for-linux/actions/workflows/ci.yml/badge.svg)](https://github.com/offduckling4825/Sidera--screen-annotate-for-linux/actions/workflows/ci.yml)
-[![版本 3.3 Electro-stable](https://img.shields.io/badge/3.3-Electro--stable-b98237?style=flat-square)](https://github.com/offduckling4825/Sidera--screen-annotate-for-linux/releases/tag/v3.3-Electro-stable)
-[![发行包下载次数](https://img.shields.io/github/downloads/offduckling4825/Sidera--screen-annotate-for-linux/total?style=flat-square&color=277965)](https://github.com/offduckling4825/Sidera--screen-annotate-for-linux/releases)
+[![CI](https://github.com/offduckling4825/Sidera-annotation/actions/workflows/ci.yml/badge.svg)](https://github.com/offduckling4825/Sidera-annotation/actions/workflows/ci.yml)
+[![版本 3.3 Electro-stable.1](https://img.shields.io/badge/3.3-Electro--stable.1-b98237?style=flat-square)](https://github.com/offduckling4825/Sidera-annotation/releases/tag/v3.3-Electro-stable.1)
+[![发行包下载次数](https://img.shields.io/github/downloads/offduckling4825/Sidera-annotation/total?style=flat-square&color=277965)](https://github.com/offduckling4825/Sidera-annotation/releases)
 [![Rust 1.93.1](https://img.shields.io/badge/Rust-1.93.1-966044?style=flat-square)](#从源码构建)
 [![许可 GPL v3](https://img.shields.io/badge/license-GPL_v3-5a6f69?style=flat-square)](LICENSE)
 
@@ -28,14 +28,14 @@
 
 ## 安装与开始使用
 
-下表是 [3.3 Electro 正式版](https://github.com/offduckling4825/Sidera--screen-annotate-for-linux/releases/tag/v3.3-Electro-stable)的安装包。Linux 上用 `uname -m` 查看架构。`x86_64` 选 x86-64，`aarch64` 选 ARM64。[查看其他版本](https://github.com/offduckling4825/Sidera--screen-annotate-for-linux/releases)
+下表列出 [3.3 Electro stable.1](https://github.com/offduckling4825/Sidera-annotation/releases/tag/v3.3-Electro-stable.1)的安装包。Linux 上用 `uname -m` 查看架构。`x86_64` 选 x86-64，`aarch64` 选 ARM64。[查看其他版本](https://github.com/offduckling4825/Sidera-annotation/releases)
 
 | 系统 | x86-64 | ARM64 |
 | --- | :---: | :---: |
-| Debian / Ubuntu | [DEB](https://github.com/offduckling4825/Sidera--screen-annotate-for-linux/releases/download/v3.3-Electro-stable/sidera_3.3-Electro-stable_amd64.deb) | [DEB](https://github.com/offduckling4825/Sidera--screen-annotate-for-linux/releases/download/v3.3-Electro-stable/sidera_3.3-Electro-stable_arm64.deb) |
-| Fedora | [RPM](https://github.com/offduckling4825/Sidera--screen-annotate-for-linux/releases/download/v3.3-Electro-stable/sidera-3.3-Electro.stable.x86_64.rpm) | [RPM](https://github.com/offduckling4825/Sidera--screen-annotate-for-linux/releases/download/v3.3-Electro-stable/sidera-3.3-Electro.stable.aarch64.rpm) |
-| Arch Linux | [pkg.tar.zst](https://github.com/offduckling4825/Sidera--screen-annotate-for-linux/releases/download/v3.3-Electro-stable/sidera-3.3_electro_stable-1-x86_64.pkg.tar.zst) | [pkg.tar.zst](https://github.com/offduckling4825/Sidera--screen-annotate-for-linux/releases/download/v3.3-Electro-stable/sidera-3.3_electro_stable-1-aarch64.pkg.tar.zst) |
-| [Windows 10 / 11](windows/README.md) | [ZIP](https://github.com/offduckling4825/Sidera--screen-annotate-for-linux/releases/download/v3.3-Electro-stable/sidera-windows-x64.zip) | — |
+| Debian / Ubuntu | [DEB](https://github.com/offduckling4825/Sidera-annotation/releases/download/v3.3-Electro-stable.1/sidera_3.3-Electro-stable.1_amd64.deb) | [DEB](https://github.com/offduckling4825/Sidera-annotation/releases/download/v3.3-Electro-stable.1/sidera_3.3-Electro-stable.1_arm64.deb) |
+| Fedora | [RPM](https://github.com/offduckling4825/Sidera-annotation/releases/download/v3.3-Electro-stable.1/sidera-3.3-Electro.stable.1.x86_64.rpm) | [RPM](https://github.com/offduckling4825/Sidera-annotation/releases/download/v3.3-Electro-stable.1/sidera-3.3-Electro.stable.1.aarch64.rpm) |
+| Arch Linux | [pkg.tar.zst](https://github.com/offduckling4825/Sidera-annotation/releases/download/v3.3-Electro-stable.1/sidera-3.3_electro_stable.1-1-x86_64.pkg.tar.zst) | [pkg.tar.zst](https://github.com/offduckling4825/Sidera-annotation/releases/download/v3.3-Electro-stable.1/sidera-3.3_electro_stable.1-1-aarch64.pkg.tar.zst) |
+| [Windows 10 / 11](windows/README.md) | [ZIP](https://github.com/offduckling4825/Sidera-annotation/releases/download/v3.3-Electro-stable.1/sidera-windows-x64.zip) | — |
 
 ### Debian / Ubuntu
 
@@ -43,7 +43,7 @@
 
 ```sh
 arch=$(dpkg --print-architecture)
-pkg="sidera_3.3-Electro-stable_${arch}.deb"
+pkg="sidera_3.3-Electro-stable.1_${arch}.deb"
 sha256sum "$pkg"
 ```
 
@@ -51,8 +51,8 @@ sha256sum "$pkg"
 <summary>核对 DEB 的 SHA-256 和依赖</summary>
 
 ```text
-1884790c7617f4ab06387a2a075e1d1dbb505f24a1d2128f5ecb1d49a7f8f7d9  sidera_3.3-Electro-stable_amd64.deb
-ec05c98a80bb34fffd843fbcdbac8cc40d5af538da671515bb23ba3afae5f298  sidera_3.3-Electro-stable_arm64.deb
+eafafb6143ce0a342f220a7942e97e2c4ae86349570fb1b02052503e98f45606  sidera_3.3-Electro-stable.1_amd64.deb
+e024126f34f8c5bc704fdb2e36e87972530f70662240fbe5f9d199a50d6f6bd6  sidera_3.3-Electro-stable.1_arm64.deb
 ```
 
 这两个 DEB 都依赖 `libc6 (>= 2.30)` 和 `libgcc-s1`。推荐安装 `fonts-noto-cjk`、`python3`、`libvulkan1`、`libegl1` 和 `libgles2`。如果系统禁用了推荐依赖，登记 WPS 加载项或安装 GNOME 扩展前请先确认能运行 `python3`。其他版本可用 `dpkg-deb -f "$pkg" Architecture Depends Recommends` 查看。
@@ -73,13 +73,13 @@ sudo apt install "./$pkg"
 **Fedora**
 
 ```sh
-sudo dnf install ./sidera-3.3-Electro.stable.x86_64.rpm
+sudo dnf install ./sidera-3.3-Electro.stable.1.x86_64.rpm
 ```
 
 **Arch Linux**
 
 ```sh
-sudo pacman -U ./sidera-3.3_electro_stable-1-x86_64.pkg.tar.zst
+sudo pacman -U ./sidera-3.3_electro_stable.1-1-x86_64.pkg.tar.zst
 ```
 
 **Windows 10 / 11 x64**
@@ -99,9 +99,13 @@ sudo pacman -U ./sidera-3.3_electro_stable-1-x86_64.pkg.tar.zst
 
 ## 界面预览
 
+> 本页按当前源码介绍操作。上面的 stable.1 安装包已支持课堂计时器、连续翻页和缩略图按压反馈。画笔面板防误触、彻底清除、工具栏启动位置、开发者选项和桌面快捷方式等改动见[未发布记录](CHANGELOG.md#未发布)。
+
 ### 换笔、擦除和撤销
 
 点一下画笔开始写，再点一次选颜色和粗细。橡皮也一样，再点一次就能调大小。左右两侧都能操作。要给题目腾出位置，按住工具栏顶端或底端的短横条，上下拖动即可。
+
+用鼠标写字时，指针会随画笔和橡皮切换，移到工具栏上变回箭头。从画布起笔，写到哪一侧的工具栏，那一侧就暂时隐藏。移开或抬笔后，工具栏在原位出现。擦除时也一样。
 
 ![左右工具栏的上下两端都有拖拽条。左图用 5 px 红笔圈出斜边长，右图用 60 px 橡皮擦去答案](docs/assets/readme/3.3-stable/tools.png)
 
@@ -109,11 +113,16 @@ sudo pacman -U ./sidera-3.3_electro_stable-1-x86_64.pkg.tar.zst
 | --- | --- |
 | 写细字或圈出重点 | 画笔有 10 种颜色，笔宽可选 2、3、5、10 px。 |
 | 擦掉一个字或一行算式 | 橡皮可选 20、30、60、80 px。触摸屏能上报接触面积时，也可以用手掌擦。 |
-| 刚写错了一笔 | 点「撤销」。当前页最多可回退 12 步，切页后撤销记录重置。 |
+| 刚写错了一笔 | 点「撤销」。当前页最多可回退 12 步，切页后撤销记录重置。没有可撤销的操作时，按钮会变灰。 |
 | 擦掉整页笔迹 | 点「清空」或橡皮面板里的「清空当前页」。白板上的坐标系和曲线会保留。 |
-| 不小心点了清空 | **先点「恢复」，再继续写。** 星罗只保留最近一次清掉的非空笔迹。回到原来的模式和页面，页面仍为空时才能恢复。 |
+| 不小心点了清空 | 点「恢复」。星罗只保留最近一次清掉的非空笔迹。回到原来的模式和页面，页面仍为空时才能恢复。 |
+| 不再保留已清空的笔迹 | 工具栏显示「恢复」时，打开橡皮面板，点「彻底清除」。当前页的恢复记录会立即删除，无法撤销。 |
 
-在支持多点触摸的屏幕上，可以几个人同时写。手掌放上去却画出一条线时，先检查「设置 → 常规」里的大触点阈值，默认值为 64 px。设备或桌面没有上报触点大小时，请直接点橡皮。
+光标模式下点「恢复」，找回笔迹后会自动切到画笔，可以接着写。画笔和橡皮擦共用两格高的「恢复」按钮，上下都能点，切换工具时按钮大小不变。恢复笔迹或重新落笔后，这两格会重新分成「清空」和「撤销」。
+
+画笔面板打开时，轻点画布可以关掉面板，抬手后不会留下小点。直接写字也可以，第一笔会从落笔处开始。要在选完颜色后立即点一个点，按住稍久一点再松开。
+
+在支持多点触摸的屏幕上，可以几个人同时写。手指写字时容易误擦，可以在「设置 → [开发者选项](docs/SETTINGS_DESIGN.md#开发者选项)」里调高手掌识别阈值。手掌放上去却画出线条时，可以适当调低。设备无法上报触点大小时，建议直接选橡皮。
 
 ### 在课件上批注与翻页
 
@@ -132,8 +141,9 @@ sudo pacman -U ./sidera-3.3_electro_stable-1-x86_64.pkg.tar.zst
 
 ![当前讲到第 3 页，右侧选页框正在预览第 2 页的梯子例题](docs/assets/readme/3.3-stable/page-preview.png)
 
-**主线新增的翻页操作**（尚未包含在上面的 3.3 正式版安装包中）
+**连续翻页和返回上一步**
 
+- 当前源码中，WPS 确认已到放映起点时，两侧的上箭头会变灰，点按无效。第一页播出一步动画后，就能点上箭头退回上一步。如果 WPS 没有上报动画步数，上箭头仍可用。
 - 光标模式下连续点侧栏箭头，页面和笔迹立即切换，翻页键留在原位。停止点按后，有笔迹的页面等 600 毫秒展开画笔组，空白页等 900 毫秒收起。用键盘、翻页笔或 WPS 自身翻页时，画笔组立即跟随页面变化。
 - 在白板或 WPS 选页框里按住缩略图，会看到主题色边框。松手即可跳转。想取消时，把手指移到图外再松开。
 
@@ -144,30 +154,40 @@ sudo pacman -U ./sidera-3.3_electro_stable-1-x86_64.pkg.tar.zst
 
 ### 切到白板，展开推导
 
-题目下面写不下了，点侧栏的「白板」。课件上的批注会暂时收起。白板有 10 页，用上下箭头翻页，点页码可以直接选页。点「背景色」（3.3 正式版中叫「背景颜色」）可换成绿板，适合用白笔写算式，再用黄笔标出结果。
+题目下面写不下了，点侧栏的「白板」。课件上的批注会暂时收起。白板有 10 页，用上下箭头翻页，点页码可以直接选页。点「背景色」可换成绿板，适合用白笔写算式，再用黄笔标出结果。
 
 ![绿板上画出三条边分别为 3、4、5 的直角三角形，用黄色标出 9 加 16 等于 25](docs/assets/readme/3.3-main/green-board.png)
 
 要给下一行腾地方，点底部的「框选」，框住一组笔迹后拖动，点「完成」放下。想保留原来的位置就点「取消」。
 
-底部还可以插入坐标系、椭圆、双曲线或抛物线，每页放一个。拖中心点移动图形，拖旁边的圆柄旋转。点参数值可以直接输入数值。调整好后点「完成」回到画笔。想再改这个图形，点侧栏的光标就能继续编辑。
+底部还可以插入坐标系、椭圆、双曲线或抛物线，每页放一个。拖中心点移动图形，拖旁边的圆柄旋转。点参数值可以直接输入数值。调整好后点「完成」回到画笔。
+
+只有当前页有坐标系或曲线时，左右侧栏才会显示光标。点光标可以继续编辑图形。删掉图形或翻到没有图形的页，侧栏就只在画笔和橡皮之间切换。
 
 ![白板上正在调整半长轴为 5、半短轴为 3 的椭圆，可见焦点、旋转柄和底部参数栏](docs/assets/readme/3.3-main/ellipse.png)
 
 点「归位」让图形回到屏幕中央并转正，格距和大小保持不变。「移除」只去掉图形，写在旁边的算式还在。
 
-**退出白板会清掉全部 10 页的笔迹和图形。** 要保留几页板书，就先逐页截图。点侧栏的「退出」回到课件，原先的课件批注会重新显示。
+**退出白板会清掉全部 10 页的笔迹和图形。** 要保留几页板书，就先逐页截图。回到原来的课件页后，批注会重新显示，还能继续撤销打开白板前的操作。白板里的操作单独撤销，不占用课件的撤销次数。
+
+### 给课堂练习计时
+
+在「设置 → 常规」打开「课堂计时器」，两侧工具栏底部都会出现计时按钮。点任意一侧，选 1、3、5 分钟，或按练习时长调到 1–60 分钟。点「开始」后，倒计时显示在屏幕右上角。翻页和写字都不用停表。要中途讲解，再点计时按钮即可暂停、继续或重置。
 
 ### 调整工具栏与阅读方式
 
-按住工具栏的任一拖拽条时，[上下两端会一起高亮](docs/assets/readme/3.3-stable/drag-feedback.png)，松手后工具栏就停在新位置。点顶部的箭头可以收起工具栏。
+从托盘打开设置。设置已经打开时，再点托盘会用主题色波纹提示当前位置，保留所在页面和正在输入的内容。再次启动星罗会提示两侧工具栏，打开的设置页也会一起提示。首次启动没有波纹。
 
-需要把按钮调大时，从托盘打开「设置 → 外观」，调节「工具栏大小」。默认是 100%，可调范围为 50%–140%。
+在「设置 → 外观」里调节「工具栏启动位置」，左右两侧会同步预览。0% 靠顶，50% 居中，100% 靠底。也可以点百分比直接输入数值，按 Enter 保存。
+
+上课时想临时挪一下，按住工具栏的任一拖拽条，[上下两端会一起高亮](docs/assets/readme/3.3-stable/drag-feedback.png)。松手后工具栏停在新位置，下次启动仍按设置放置。点顶部的箭头可以收起工具栏。
+
+「工具栏大小」默认是 100%，可调范围为 50%–140%。画笔和橡皮面板随工具栏一起缩放，白板底部工具栏保持原来的大小。
 
 <details>
-<summary>外观设置 · 主题、透明度与工具栏大小</summary>
+<summary>外观设置 · 主题、透明度、工具栏大小与启动位置</summary>
 
-![浅色外观设置，工具栏大小 100%，垂直位置 50%，不透明度 80%](docs/assets/readme/3.3-stable/appearance.png)
+![工具栏启动位置设为 75% 时，左右两侧工具栏都靠近屏幕下方](docs/assets/readme/3.3-main/toolbar-startup-position.png)
 
 工具栏可以选浅色、深色或跟随系统。切换主题不会改变白板底色和笔迹颜色。开启「放映时淡化工具栏」后，闲置 6 秒会变淡，轻点即可恢复。
 
@@ -182,13 +202,13 @@ sudo pacman -U ./sidera-3.3_electro_stable-1-x86_64.pkg.tar.zst
 
 ![深色常规设置，页面预览缓存开启，渲染兼容模式关闭](docs/assets/readme/3.3-stable/general.png)
 
-Linux 启动时优先尝试 OpenGL，其次是 Vulkan。两者都可用时可以选择后端。Windows 使用 D3D12 和 DirectComposition。遇到黑屏或显示异常时，打开「渲染兼容模式」并重启星罗，改用 CPU 绘制。排查方法见[教室部署指南](README.classroom.md#排查与反馈)。
+X11 默认先试 OpenGL，再试 Vulkan。原生 Wayland 的 layer-shell 路径默认由 CPU 上屏，Windows 优先使用 D3D12 和 DirectComposition。遇到黑屏或显示异常时，可打开「渲染兼容模式」并重启星罗。详见[各后端的渲染设置](docs/SETTINGS_DESIGN.md#页面预览缓存与渲染)。
 
 </details>
 
 3.3 正式版移除了侧栏的连续滚动功能。阅读长网页或 PDF 时，点光标，再在浏览器或阅读器里滚动。批注会留在屏幕原来的位置。
 
-*预览中的课件由 PowerPoint 导出。工具栏、笔迹和白板用星罗 3.3 的 Rust 绘制代码离线生成，白板图使用主线的「背景色」按钮，WPS 联动状态为模拟。全屏图按 2240 × 1260 桌面、100% 工具栏大小绘制，原图为 4480 × 2520。课件图中的工具栏不透明度为 80%。画笔和橡皮图展示两侧工具栏的全貌。[上一版课件示例](docs/assets/readme/3.3-rc1/lesson.png) · [历史截图](docs/assets/screenshots/README.md)*
+*预览中的课件由 PowerPoint 导出。工具栏、笔迹和白板用星罗 3.3 的 Rust 绘制代码离线生成，其中课件图和部分设置图沿用 3.3 首个正式版的布局。白板图和启动位置示例使用后续源码，WPS 联动状态为模拟。全屏图按 2240 × 1260 桌面、100% 工具栏大小绘制，原图为 4480 × 2520。课件图中的工具栏不透明度为 80%。画笔和橡皮图展示两侧工具栏的全貌。[上一版课件示例](docs/assets/readme/3.3-rc1/lesson.png) · [历史截图](docs/assets/screenshots/README.md)*
 
 ## 桌面与安装包兼容性
 
@@ -240,7 +260,7 @@ cargo test --locked
 
 ## 参与项目
 
-在 [Issues](https://github.com/offduckling4825/Sidera--screen-annotate-for-linux/issues) 反馈问题时，请写明星罗版本、系统、桌面会话、输入设备和[复现步骤](CONTRIBUTING.md#有用的问题反馈)。涉及安全的问题请按[安全政策](SECURITY.md)私密报告。提交改动前请阅读[贡献指南](CONTRIBUTING.md)和[协作约定](AGENTS.md)，从 `main` 创建短分支，向 `main` 提交 PR。
+在 [Issues](https://github.com/offduckling4825/Sidera-annotation/issues) 反馈问题时，请写明星罗版本、系统、桌面会话、输入设备和[复现步骤](CONTRIBUTING.md#有用的问题反馈)。涉及安全的问题请按[安全政策](SECURITY.md)私密报告。提交改动前请阅读[贡献指南](CONTRIBUTING.md)和[协作约定](AGENTS.md)，从 `main` 创建短分支，向 `main` 提交 PR。
 
 [文档目录](docs/README.md) · [项目结构](docs/PROJECT_ANALYSIS.md) · [测试环境](docs/TEST_ENVIRONMENT.md) · [问题清单](docs/ISSUES.md) · [重构计划](docs/REFACTOR_PLAN.md) · [开发计划](TODO.md)
 

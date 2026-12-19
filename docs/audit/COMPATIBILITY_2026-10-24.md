@@ -1,6 +1,6 @@
 # 兼容性修复与验收记录
 
-> **[历史审查](README.md)** · 文中的回补包和穿透测试针对当时的 Xwayland 与 Mutter 组合。选择启动方式请看[桌面兼容性](../../README.md#桌面与安装包兼容性)，补丁适用范围见[版本说明](../../compat/xwayland-24.1.10/README.md)。
+> **[历史审查](README.md)** · 回补包与穿透结果仅适用于文中列出的 Xwayland 和 Mutter 组合。排查前先区分[启动入口](../../README.md#桌面与安装包兼容性)与[渲染兼容模式](../SETTINGS_DESIGN.md#页面预览缓存与渲染)，再核对[补丁适用版本](../../compat/xwayland-24.1.10/README.md)。
 
 日期：2026-10-24；分支：`custom`。本轮继续处理 [2026-10-11 VMware 启动问题](VMWARE_COMPATIBILITY_2026-10-11.md)，并结合学校电脑的诊断报告划定目标环境。
 

@@ -1,6 +1,6 @@
 # VMware 启动兼容性记录
 
-> **[历史审查](README.md)** · 这是 2026-10-11 的初查。后续定位见[兼容修复记录](COMPATIBILITY_2026-10-24.md)。GNOME 后来加入了[原生扩展](../../compat/gnome-extension/README.md)，部署前请重新[选择启动方式](../../README.md#桌面与安装包兼容性)。
+> **[历史审查](README.md)** · 本文为 2026-10-11 初查，后续定位见[兼容修复记录](COMPATIBILITY_2026-10-24.md)。复测时请记录虚拟机中的[桌面会话与实际后端](../../README.classroom.md#桌面配置)，GNOME 原生与 XWayland 分开记录。
 
 日期：2026-10-11；分支：`custom`；修改前基线：`96c0262`。本次使用真实 VMware 来宾系统，不把 WSLg 的结果等同于 VMware、Ubuntu 24.04 或麒麟验收。
 

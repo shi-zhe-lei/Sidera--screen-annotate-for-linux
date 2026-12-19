@@ -6,16 +6,18 @@ Windows 版面向 Windows 10 / 11 x64，使用 Win32 覆盖层，与 Linux 版�
 
 ## 当前状态
 
-<details>
-<summary>在 PowerShell 中核对 3.3 正式版安装包</summary>
+下载时请同时记录标签和 ZIP 的校验值。当前源码已修复 GPU 首帧提交崩溃、透明区域拦截点击的问题。复现时请注明使用发布包还是自行编译的程序。
 
-在 ZIP 所在目录运行以下命令。此处的校验值只适用于 [v3.3-Electro-stable](https://github.com/offduckling4825/Sidera--screen-annotate-for-linux/releases/tag/v3.3-Electro-stable) 的 Windows x64 附件。其他版本可能使用相同文件名。
+<details>
+<summary>在 PowerShell 中核对 3.3 stable.1 安装包</summary>
+
+在 ZIP 所在目录运行以下命令。此处的校验值只适用于 [v3.3-Electro-stable.1](https://github.com/offduckling4825/Sidera-annotation/releases/tag/v3.3-Electro-stable.1) 的 Windows x64 附件。其他版本可能使用相同文件名。
 
 ```powershell
 Get-FileHash -Algorithm SHA256 -LiteralPath .\sidera-windows-x64.zip
 ```
 
-预期 SHA-256 为 `99d2d8888dc8e41062c71c580e3b3dab1e037cb5f07e269de109eccdda76c2bb`。如不匹配，先核对下载来源和标签。
+预期 SHA-256 为 `81e7e53eb0b911926574a2803f9e057d3d208bb6ee08e7e449b85aa1502c4d90`。如不匹配，先核对下载来源和标签。
 
 </details>
 
@@ -90,7 +92,7 @@ SIDERA_SETTINGS_SMOKE=1 wine dist/sidera.exe
 首次启动可能下载系统镜像并自动安装。浏览器打开 <http://127.0.0.1:8006>，或使用测试机的 RDP。脚本将 `dist/` 共享给来宾系统，可从共享盘复制完整 ZIP，解压后按[启动步骤](#当前状态)验证。默认持久盘目录为 `$HOME/win10`，可用 `SIDERA_WIN10_STORAGE` 指定其他位置。
 
 - 单屏先测透明叠加、穿透、画笔与白板，再切换分辨率和缩放。
-- 分别检查默认渲染和兼容模式。记录显卡、驱动和实际后端，核对首次显示、透明区域、白板底色、添加及移除坐标系后的网格和圆锥曲线。
+- 分别检查默认渲染和兼容模式。首次启动后先点穿透明区域，再轮流切换画笔、橡皮和光标。移到工具栏时应显示箭头，退出白板后应能撤销原页最后一笔。记录显卡、驱动和实际后端，核对首次显示、透明区域、白板底色、添加及移除坐标系后的网格和圆锥曲线。
 - 在测试课件中依次试放映、页内动画、跨页返回、预览跳页和结束放映。切到其他窗口后确认按钮不会误操作后台课件。
 - 记录系统版本、屏幕布局、缩放、输入设备与 WPS 版本。虚拟机无法覆盖的触摸与混合 DPI 项单独记录。
 
@@ -110,7 +112,7 @@ Windows 端使用 Rust 与 quick-xml 合并 `%APPDATA%\kingsoft\wps\jsaddons\pub
 
 ## Windows 覆盖层结构
 
-- **GPU 显示窗口**使用独立的 `WS_EX_NOREDIRECTIONBITMAP` 窗口。wgpu 通过 D3D12 和 DirectComposition 合成，白板背景、网格和圆锥曲线由着色器绘制。首帧成功提交后才显示 GPU 窗口。
+- **GPU 显示窗口**同时设置 `WS_EX_NOREDIRECTIONBITMAP`、`WS_EX_LAYERED` 和 `WS_EX_TRANSPARENT`。D3D12 与 DirectComposition 负责合成，图形窗口允许点击穿透。设置分层属性失败时丢弃该窗口，首帧成功提交后才显示。
 - **CPU 显示窗口**保留分层置顶窗口和 `WS_EX_TRANSPARENT`。启用兼容模式、GPU 初始化失败或合成表面失效时，使用 tiny-skia 绘制，通过 `UpdateLayeredWindowIndirect` 显示逐像素透明的位图。
 - **输入窗口**由 `SetWindowRgn` 控制命中范围。光标模式只响应工具栏和弹窗，书写时接收画布输入。
 - **显示变化**触发窗口与缓冲区重建。后端使用虚拟桌面边界和一套缩放系数，需单独验证不同 DPI 的显示器组合。

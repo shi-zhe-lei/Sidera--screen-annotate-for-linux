@@ -2,7 +2,7 @@
 
 [返回当前界面预览](../../../README.md#界面预览) · [早期界面渲染与主题预览](../preview/README.md) · [查阅历史版本](../../releases/README.md)
 
-这里保留改版前首页引用的 6 张 GitHub 附件，以及仓库中各个时期的截图。两组图片来自不同时间，按钮位置、名称和可用功能可能有差异。
+这里保留改版前首页引用的 6 张 GitHub 附件，以及仓库中各个时期的截图。两组图片来自不同时间，按钮位置、名称和可用功能可能有差异。核对新版界面时可直接查看[工具栏启动位置](../readme/3.3-main/toolbar-startup-position.png)、[白板光标](../preview/whiteboard-tools.png)和[恢复按钮](../preview/classroom-restore-transition.png)。
 
 | 场景 | 旧首页附件 | 仓库留存图片 |
 | --- | --- | --- |
