@@ -62,8 +62,12 @@ for home in /root /home/*; do
 done
 gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor 2>/dev/null || :
 update-desktop-database -q /usr/share/applications 2>/dev/null || :
+/usr/bin/sidera --desktop-shortcut install || :
 
 %preun
+if [ "${1:-1}" -eq 0 ]; then
+  /usr/bin/sidera --desktop-shortcut remove || :
+fi
 if [ "${1:-1}" -eq 0 ] && [ -x /usr/bin/sidera-wps-addin-cleanup ]; then
   for home in /root /home/*; do
     [ -d "$home" ] || continue

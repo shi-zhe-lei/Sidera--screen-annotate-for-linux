@@ -121,8 +121,31 @@ class BuildDebTests(unittest.TestCase):
                 recommends = subprocess.check_output(["dpkg-deb", "-f", str(package), "Recommends"], text=True)
                 self.assertIn("libc6 (>=", dependencies)
                 self.assertIn("python3", recommends)
+                control = repo / "control"
+                subprocess.run(["dpkg-deb", "-e", str(package), str(control)], check=True)
+                for script, phase, action in (("postinst", "configure", "install"),
+                                              ("prerm", "remove", "remove")):
+                    hook = control / script
+                    subprocess.run(["sh", "-n", str(hook)], check=True)
+                    self.assertIn(
+                        f'if [ "$1" = {phase} ] && [ -x /usr/bin/sidera ]; then\n'
+                        f'  /usr/bin/sidera --desktop-shortcut {action} || true\nfi',
+                        hook.read_text(encoding="utf-8"),
+                    )
                 unpacked = repo / "unpacked"
                 subprocess.run(["dpkg-deb", "-x", str(package), str(unpacked)], check=True)
+                menu = unpacked / "usr/share/applications"
+                expected = {
+                    "sidera.desktop": "sidera",
+                    "sidera-gnome.desktop": "env SIDERA_BACKEND=gnome sidera",
+                    "sidera-compat.desktop": "env SIDERA_BACKEND=x11 sidera",
+                }
+                self.assertEqual({p.name for p in menu.glob("*.desktop")}, set(expected))
+                for name, command in expected.items():
+                    lines = (menu / name).read_text(encoding="utf-8").splitlines()
+                    self.assertIn(f"Exec={command}", lines)
+                    self.assertFalse(any(line.startswith(("OnlyShowIn=", "NotShowIn=", "Hidden=true", "NoDisplay=true"))
+                                         for line in lines))
                 installed = unpacked / "usr/bin/sidera"
                 self.assertEqual(installed.read_bytes(), contents)
                 self.assertEqual(installed.stat().st_mode & 0o777, 0o755)

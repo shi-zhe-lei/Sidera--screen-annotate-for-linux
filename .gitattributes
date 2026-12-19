@@ -1,6 +1,8 @@
 # Linux sources and executable scripts must retain LF when checked out on Windows.
 *.rs text eol=lf
 *.sh text eol=lf
+*.install text eol=lf
+*.spec text eol=lf
 *.py text eol=lf
 *.c text eol=lf
 *.h text eol=lf

@@ -15,6 +15,7 @@ post_install() {
   _sidera_cleanup_old_addin
   gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor 2>/dev/null || true
   update-desktop-database -q /usr/share/applications 2>/dev/null || true
+  /usr/bin/sidera --desktop-shortcut install || true
   echo ">>> Sidera: 触摸权限已配置。若刚安装，请重新登录（或重新插拔触摸屏）后再用触屏批注。"
 }
 
@@ -23,6 +24,7 @@ post_upgrade() {
 }
 
 pre_remove() {
+  /usr/bin/sidera --desktop-shortcut remove || true
   _sidera_cleanup_old_addin --remove-current
 }
 

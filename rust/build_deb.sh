@@ -206,6 +206,9 @@ for home in /root /home/*; do
 done
 gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor 2>/dev/null || true
 update-desktop-database -q /usr/share/applications 2>/dev/null || true
+if [ "$1" = configure ] && [ -x /usr/bin/sidera ]; then
+  /usr/bin/sidera --desktop-shortcut install || true
+fi
 exit 0
 EOF
 chmod 755 "$PKG_DIR/DEBIAN/postinst"
@@ -213,6 +216,9 @@ chmod 755 "$PKG_DIR/DEBIAN/postinst"
 cat > "$PKG_DIR/DEBIAN/prerm" << 'EOF'
 #!/bin/sh
 set -e
+if [ "$1" = remove ] && [ -x /usr/bin/sidera ]; then
+  /usr/bin/sidera --desktop-shortcut remove || true
+fi
 if [ "$1" = remove ] && [ -x /usr/bin/sidera-wps-addin-cleanup ]; then
   for home in /root /home/*; do
     [ -d "$home" ] || continue

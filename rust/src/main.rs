@@ -3,6 +3,9 @@
 // Copyright (C) 2026 Carl_Jin   GNU GPL v3
 
 #[cfg(unix)]
+mod desktop_shortcut;
+
+#[cfg(unix)]
 mod linux {
     use sidera_core::*;
     use sidera_core::app::{now_ms, App};
@@ -715,6 +718,10 @@ fn tune_allocator() {
 
 #[cfg(unix)]
 fn main() -> std::process::ExitCode {
+    // Package hooks must never open a window or signal a running instance.
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--desktop-shortcut")) {
+        return desktop_shortcut::run();
+    }
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     tune_allocator();
 
