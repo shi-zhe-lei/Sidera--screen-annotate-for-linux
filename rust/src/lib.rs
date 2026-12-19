@@ -2290,17 +2290,30 @@ pub fn on_motion(rt: &Rt, app: &mut App, ip: &mut Ip, x: i32, y: i32) {
         ip.wb_handle = None;
     }
     if app.whiteboard {
+        let gpu_board = app.whiteboard && rt.backend.gpu_active();
         if let Some(slider) = ip.wb_slider {
+            let old_overlay = gpu_board.then(|| ui::coord_overlay_dirty(app)).flatten();
             adjust_guide_slider(app, slider, x);
-            // Editing still redraws a full frame; cap it to ~50 fps on low-end CPUs.
+            // Editing still redraws a full frame on CPU; with the GPU shader
+            // redrawing the board itself, only the CPU overlay/handles change.
             let now = now_ms();
             if now - ip.wb_redraw_at >= 20 {
                 ip.wb_redraw_at = now;
-                rt.redraw_full(app);
+                if gpu_board {
+                    if let Some(r) = old_overlay.into_iter().chain(ui::coord_overlay_dirty(app)).reduce(|a, b| {
+                        let x = a.x.min(b.x); let y = a.y.min(b.y);
+                        R { x, y, w: (a.x + a.w).max(b.x + b.w) - x, h: (a.y + a.h).max(b.y + b.h) - y }
+                    }) {
+                        rt.redraw(app, r.with_paint_margin());
+                    }
+                } else {
+                    rt.redraw_full(app);
+                }
             }
             return;
         }
         if let Some(handle) = ip.wb_handle {
+            let old_overlay = gpu_board.then(|| ui::coord_overlay_dirty(app)).flatten();
             if let Some(coord) = app.coord.as_mut() {
                 match handle {
                     WbHandle::Move => {
@@ -2317,7 +2330,16 @@ pub fn on_motion(rt: &Rt, app: &mut App, ip: &mut Ip, x: i32, y: i32) {
             let now = now_ms();
             if now - ip.wb_redraw_at >= 20 {
                 ip.wb_redraw_at = now;
-                rt.redraw_full(app);
+                if gpu_board {
+                    if let Some(r) = old_overlay.into_iter().chain(ui::coord_overlay_dirty(app)).reduce(|a, b| {
+                        let x = a.x.min(b.x); let y = a.y.min(b.y);
+                        R { x, y, w: (a.x + a.w).max(b.x + b.w) - x, h: (a.y + a.h).max(b.y + b.h) - y }
+                    }) {
+                        rt.redraw(app, r.with_paint_margin());
+                    }
+                } else {
+                    rt.redraw_full(app);
+                }
             }
             return;
         }

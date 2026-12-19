@@ -2138,24 +2138,81 @@ fn draw_coord_grid(fonts: &Fonts, ctx: &mut Ctx, coord: &crate::app::CoordGuide,
 
 /// Mark the positive ends even after rotating the guide. Screen edges are
 /// inset so a label stays on the board at fractional display scales.
-fn draw_axis_ends(ctx: &mut Ctx, fonts: &Fonts, g: &crate::app::CoordGuide, w: i32, h: i32) {
-    let palette = ctx.palette;
+fn axis_end_points(g: &crate::app::CoordGuide, w: i32, h: i32) -> Vec<((f32, f32), &'static str)> {
     let (ox, oy) = (g.origin_x, g.origin_y);
-    if ox < 0. || oy < 0. || ox >= w as f32 || oy >= h as f32 { return; }
+    if ox < 0. || oy < 0. || ox >= w as f32 || oy >= h as f32 { return Vec::new(); }
     let (sin, cos) = g.rotation.sin_cos();
     let limit = |origin: f32, delta: f32, extent: i32| {
         if delta > 0.001 { (extent as f32 - 18. - origin) / delta }
         else if delta < -0.001 { (16. - origin) / delta } else { f32::INFINITY }
     };
-    for (dx,dy,label) in [(cos,sin,"x"),(sin,-cos,"y")] {
+    [(cos,sin,"x"),(sin,-cos,"y")].into_iter().filter_map(|(dx,dy,label)| {
         let mut len = limit(ox,dx,w).min(limit(oy,dy,h));
         if g.conic == crate::app::ConicKind::None { len = len.min(20. * crate::conic::size_scale(g.size) * g.scale); }
-        if len < 26. { continue; }
-        let (x,y) = (ox+len*dx, oy+len*dy);
+        (len >= 26.).then_some(((ox + len * dx, oy + len * dy), label))
+    }).collect()
+}
+
+fn draw_axis_ends(ctx: &mut Ctx, fonts: &Fonts, g: &crate::app::CoordGuide, w: i32, h: i32) {
+    let palette = ctx.palette;
+    let (sin, cos) = g.rotation.sin_cos();
+    for ((x, y), label) in axis_end_points(g, w, h) {
+        let (dx, dy) = if label == "x" { (cos, sin) } else { (sin, -cos) };
         ctx.stroke_polyline(&[(x-7.*dx-3.5*dy,y-7.*dy+3.5*dx),(x,y),
             (x-7.*dx+3.5*dy,y-7.*dy-3.5*dx)],c(palette.text),1.6,false);
         ctx.text(fonts,label,x-12.*dx+5.*dy,y-12.*dy-5.*dx,12.,c(palette.text));
     }
+}
+
+/// CPU overlay pixels affected by moving/rotating or changing a whiteboard
+/// guide. The GPU shader redraws the board itself, so only these regions need
+/// to be re-rasterized and uploaded while dragging on Wayland.
+pub fn coord_overlay_dirty(app: &App) -> Option<R> {
+    if !app.whiteboard { return None; }
+    let mut out = Some(whiteboard_edit_bar_rect(app));
+    let mut add = |r: R| { out = union_rect_pub(out, r); };
+    if let Some(coord) = app.coord {
+        if coord.editing && app.conic_menu.is_none() {
+            let pad = |x: f32, y: f32, n: i32| R {
+                x: x.round() as i32 - n, y: y.round() as i32 - n, w: n * 2, h: n * 2,
+            };
+            add(pad(coord.origin_x, coord.origin_y, 22));
+            if let Some((hx, hy)) = coord_rotate_handle(app) {
+                add(pad(hx, hy, 22));
+                let (x0, x1) = (coord.origin_x.min(hx), coord.origin_x.max(hx));
+                let (y0, y1) = (coord.origin_y.min(hy), coord.origin_y.max(hy));
+                add(R { x: x0.floor() as i32 - 4, y: y0.floor() as i32 - 4,
+                    w: (x1.ceil() - x0.floor()) as i32 + 8, h: (y1.ceil() - y0.floor()) as i32 + 8 });
+            }
+        }
+        for &(fu, fv) in crate::conic::foci(&coord).iter() {
+            let (x, y) = crate::conic::to_screen(&coord, fu, fv);
+            add(R { x: x.round() as i32 - 34, y: y.round() as i32 - 26, w: 68, h: 52 });
+        }
+        for ((x, y), _) in axis_end_points(&coord, app.screen_w, app.screen_h) {
+            add(R { x: x.round() as i32 - 24, y: y.round() as i32 - 24, w: 48, h: 48 });
+        }
+    }
+    out.map(|r| {
+        let x = r.x.max(0);
+        let y = r.y.max(0);
+        let x2 = (r.x + r.w).min(app.screen_w);
+        let y2 = (r.y + r.h).min(app.screen_h);
+        R { x, y, w: (x2 - x).max(0), h: (y2 - y).max(0) }
+    }).filter(|r| r.w > 0 && r.h > 0)
+}
+
+fn union_rect_pub(a: Option<R>, b: R) -> Option<R> {
+    Some(match a {
+        None => b,
+        Some(a) => {
+            let x = a.x.min(b.x);
+            let y = a.y.min(b.y);
+            let x2 = (a.x + a.w).max(b.x + b.w);
+            let y2 = (a.y + a.h).max(b.y + b.h);
+            R { x, y, w: x2 - x, h: y2 - y }
+        }
+    })
 }
 
 fn draw_coord_curve(ctx: &mut Ctx, coord: &crate::app::CoordGuide,
