@@ -15,6 +15,7 @@ pub mod bridge_ws;
 pub mod clear_history;
 pub mod conic;
 pub mod clipboard;
+pub mod cursor;
 pub mod diag_log;
 pub mod gesture;
 pub mod gpu;

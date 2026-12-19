@@ -109,6 +109,58 @@ fn input_shape_round_trips_partial_empty_and_full() {
 
 #[test]
 #[ignore = "requires an isolated Xvfb server"]
+fn alt_f4_is_scoped_to_the_board_even_with_a_window_manager_grab() {
+    use x11rb::protocol::Event;
+    let _server = SERVER.lock().unwrap();
+    let plat = platform(false);
+    let wm = connect_to_test_server();
+    let alt = wm.keysym_to_keycode(0xffe9);
+    let f4 = wm.key_f4;
+    assert_ne!(alt, 0);
+    assert_ne!(f4, 0);
+    let send = |key, press| {
+        let kind = if press { xproto::KEY_PRESS_EVENT } else { xproto::KEY_RELEASE_EVENT };
+        xtest::fake_input(&wm.conn, kind, key, 0, wm.root, 0, 0, 0).unwrap().check().unwrap();
+    };
+    let closes = || {
+        xproto::get_input_focus(&plat.x11.conn).unwrap().reply().unwrap();
+        let mut count = 0;
+        while let Some(ev) = plat.x11.conn.poll_for_event().unwrap() {
+            if let Event::KeyPress(e) | Event::KeyRelease(e) = &ev {
+                if plat.board_close_key(e.detail, e.state, matches!(ev, Event::KeyPress(_))) { count += 1; }
+            }
+        }
+        count
+    };
+    for occupied in [false, true] {
+        if occupied {
+            xproto::grab_key(&wm.conn, false, wm.root, ModMask::M1, f4, GrabMode::ASYNC, GrabMode::ASYNC)
+                .unwrap().check().unwrap();
+        }
+        plat.set_whiteboard_input(true);
+        plat.set_text_input(true);
+        plat.set_text_input(false);
+        assert_eq!(plat.board_keyboard.get(), occupied);
+        send(f4, true); send(f4, false);
+        assert_eq!(closes(), 0);
+        send(alt, true); send(f4, true);
+        assert_eq!(closes(), 0, "do not leak held F4 repeats to the window manager");
+        send(f4, false); send(alt, false);
+        assert_eq!(closes(), 1);
+        plat.set_whiteboard_input(false);
+        assert!(!plat.text_keyboard_grabbed.get());
+        while let Some(ev) = wm.conn.poll_for_event().unwrap() {
+            assert!(!matches!(ev, Event::KeyPress(e) if e.detail == f4));
+        }
+    }
+    send(alt, true); send(f4, true); send(f4, false); send(alt, false);
+    assert_eq!(closes(), 0);
+    assert!(std::iter::from_fn(|| wm.conn.poll_for_event().unwrap())
+        .any(|ev| matches!(ev, Event::KeyPress(e) if e.detail == f4)));
+}
+
+#[test]
+#[ignore = "requires an isolated Xvfb server"]
 fn numeric_keyboard_grab_survives_a_pending_input_region_refresh() {
     use crate::value_input::Key;
     let _server = SERVER.lock().unwrap();
@@ -282,6 +334,70 @@ fn map_transitions(x11: &X11) -> Vec<(bool, Window)> {
         }
     }
     transitions
+}
+
+#[test]
+#[ignore = "requires an isolated Xvfb server; changes the root EWMH properties"]
+fn xwayland_alt_f4_accepts_only_the_current_boards_wm_delete() {
+    use x11rb::protocol::Event;
+    let _server = SERVER.lock().unwrap();
+    let wm = connect_to_test_server();
+    let (owner, _) = wm.create_window(0, 0, 2, 2).unwrap();
+    let selection = xproto::intern_atom(&wm.conn, false, format!("WM_S{}", wm.screen_num).as_bytes())
+        .unwrap().reply().unwrap().atom;
+    xproto::set_selection_owner(&wm.conn, owner, selection, 0u32).unwrap().check().unwrap();
+    xproto::change_window_attributes(&wm.conn, wm.root,
+        &xproto::ChangeWindowAttributesAux::new().event_mask(EventMask::SUBSTRUCTURE_NOTIFY))
+        .unwrap().check().unwrap();
+    let plat = split_platform();
+    plat.set_whiteboard_input(true);
+    let board = plat.board_window.get().unwrap();
+    assert!(!plat.board_keyboard.get());
+    let attrs = xproto::get_window_attributes(&wm.conn, board.id).unwrap().reply().unwrap();
+    assert!(!attrs.override_redirect);
+    assert!(shape::get_rectangles(&wm.conn, board.id, SK::INPUT).unwrap().reply().unwrap().rectangles.is_empty());
+    assert!(std::iter::from_fn(|| wm.conn.poll_for_event().unwrap()).any(|ev|
+        matches!(ev, Event::ClientMessage(e) if e.window == board.id && e.type_ == wm.net_active_window)));
+    let protocols = xproto::get_property(&wm.conn, false, board.id, board.protocols, AtomEnum::ATOM, 0, 1)
+        .unwrap().reply().unwrap();
+    assert_eq!(protocols.value32().unwrap().next(), Some(board.delete));
+    plat.set_input_region(&[], true);
+    assert!(plat.refresh_input_window(true).unwrap());
+    plat.set_whiteboard_input(true);
+    let close = xproto::ClientMessageEvent::new(32, board.id, board.protocols, [board.delete, 0, 0, 0, 0]);
+    assert!(!plat.board_close_message(&xproto::ClientMessageEvent { window: plat.win, ..close }));
+    assert!(!plat.board_close_message(&xproto::ClientMessageEvent { type_: wm.net_active_window, ..close }));
+    assert!(!plat.board_close_message(&xproto::ClientMessageEvent { format: 8, ..close }));
+    xproto::send_event(&wm.conn, false, board.id, EventMask::NO_EVENT, close).unwrap().check().unwrap();
+    xproto::get_input_focus(&plat.x11.conn).unwrap().reply().unwrap();
+    assert!(std::iter::from_fn(|| plat.x11.conn.poll_for_event().unwrap()).any(|ev|
+        matches!(ev, Event::ClientMessage(e) if plat.board_close_message(&e))));
+    plat.set_whiteboard_input(false);
+    assert!(!plat.board_close_message(&close));
+    xproto::get_input_focus(&plat.x11.conn).unwrap().reply().unwrap();
+    assert!(xproto::get_window_attributes(&wm.conn, board.id).unwrap().reply().is_err());
+    plat.set_whiteboard_input(true);
+    assert!(plat.board_window.get().is_some());
+    assert!(!plat.board_close_message(&close));
+    plat.set_whiteboard_input(false);
+}
+
+#[test]
+#[ignore = "requires an isolated Xvfb server; changes the root EWMH properties"]
+fn alt_f4_survives_remapping_the_xwayland_pointer_surface() {
+    let _server = SERVER.lock().unwrap();
+    let plat = split_platform();
+    let peer = connect_to_test_server();
+    plat.set_whiteboard_input(true);
+    plat.set_input_region(&[], true);
+    assert!(plat.refresh_input_window(true).unwrap());
+    let try_keyboard = || xproto::grab_keyboard(&peer.conn, false, peer.root, 0u32,
+        GrabMode::ASYNC, GrabMode::ASYNC).unwrap().reply().unwrap().status;
+    assert_eq!(try_keyboard(), xproto::GrabStatus::ALREADY_GRABBED);
+    plat.set_whiteboard_input(false);
+    xproto::get_input_focus(&plat.x11.conn).unwrap().reply().unwrap();
+    assert_eq!(try_keyboard(), xproto::GrabStatus::SUCCESS);
+    xproto::ungrab_keyboard(&peer.conn, 0u32).unwrap().check().unwrap();
 }
 
 #[test]

@@ -4,6 +4,8 @@
 //       全局热键、WPS 全屏检测、截图、合成器检测
 // ============================================================
 use x11rb::connection::Connection;
+use x11rb::protocol::render;
+use crate::cursor::ToolCursor;
 use x11rb::protocol::shape::{self, SK, SO};
 use x11rb::protocol::shm;
 use x11rb::protocol::shm::ConnectionExt as ShmExt;
@@ -22,11 +24,21 @@ use std::ptr::null_mut;
 
 pub type XResult<T> = Result<T, Box<dyn std::error::Error>>;
 
+// XWayland's compositor can consume Alt+F4 before it reaches an X keyboard
+// grab. Give the board a managed close target, independent of both overlays.
+#[derive(Clone, Copy)]
+struct BoardWindow {
+    id: Window,
+    protocols: Atom,
+    delete: Atom,
+}
+
 pub const XK_ESCAPE: u32 = 0xff1b;
 pub const XK_UP: u32 = 0xff52;
 pub const XK_DOWN: u32 = 0xff54;
 pub const XK_D: u32 = 0x0064;
 pub const XK_P: u32 = 0x0070;
+pub const XK_F4: u32 = 0xffc1;
 pub const XK_F5: u32 = 0xffc2;
 pub const XK_SHIFT_L: u32 = 0xffe1;
 pub const XK_BACKSPACE: u32 = 0xff08;
@@ -76,6 +88,7 @@ pub struct X11 {
     pub key_down: Keycode,
     pub key_d: Keycode,
     pub key_p: Keycode,
+    key_f4: Keycode,
     pub key_f5: Keycode,
     pub key_shift: Keycode,
     pub atom_touch_major: Atom,
@@ -180,6 +193,7 @@ impl X11 {
             key_down: 0,
             key_d: 0,
             key_p: 0,
+            key_f4: 0,
             key_f5: 0,
             key_shift: 0,
             atom_touch_major,
@@ -198,6 +212,7 @@ impl X11 {
         x.key_down = x.keysym_to_keycode(XK_DOWN);
         x.key_d = x.keysym_to_keycode(XK_D);
         x.key_p = x.keysym_to_keycode(XK_P);
+        x.key_f4 = x.keysym_to_keycode(XK_F4);
         x.key_f5 = x.keysym_to_keycode(XK_F5);
         x.key_shift = x.keysym_to_keycode(XK_SHIFT_L);
         x.conn.flush()?;
@@ -273,6 +288,47 @@ impl X11 {
         self.create_window_with_input(x, y, w, h, true)
     }
 
+    fn create_board_window(&self) -> XResult<Option<BoardWindow>> {
+        use x11rb::wrapper::ConnectionExt as _;
+        use xproto::PropMode;
+
+        let conn = &self.conn;
+        let atom = |name: &[u8]| -> XResult<Atom> {
+            Ok(xproto::intern_atom(conn, false, name)?.reply()?.atom)
+        };
+        let manager = atom(format!("WM_S{}", self.screen_num).as_bytes())?;
+        if xproto::get_selection_owner(conn, manager)?.reply()?.owner == x11rb::NONE {
+            return Ok(None);
+        }
+
+        // Only the WM and keyboard need this window. The existing full-screen
+        // surfaces keep all drawing and pointer/touch input, even during remaps.
+        let (window, created) = xproto::WindowWrapper::create_window_and_get_cookie(
+            conn, self.argb_depth, self.root, 0, 0, 1, 1, 0,
+            WindowClass::INPUT_OUTPUT, self.argb_visual,
+            &CreateWindowAux::new().background_pixel(0).border_pixel(0).colormap(self.cmap)
+                .event_mask(EventMask::KEY_PRESS | EventMask::KEY_RELEASE),
+        )?;
+        created.check()?;
+        let id = window.window();
+        self.set_input_shape(id, &[], false)?;
+        let protocols = atom(b"WM_PROTOCOLS")?;
+        let delete = atom(b"WM_DELETE_WINDOW")?;
+        let motif = atom(b"_MOTIF_WM_HINTS")?;
+        let skip = [atom(b"_NET_WM_STATE_SKIP_TASKBAR")?, atom(b"_NET_WM_STATE_SKIP_PAGER")?];
+        conn.change_property32(PropMode::REPLACE, id, protocols, AtomEnum::ATOM, &[delete])?.check()?;
+        conn.change_property32(PropMode::REPLACE, id, self.net_wm_state, AtomEnum::ATOM, &skip)?.check()?;
+        conn.change_property32(PropMode::REPLACE, id, motif, motif, &[2, 0, 0, 0, 0])?.check()?;
+        conn.change_property8(PropMode::REPLACE, id, AtomEnum::WM_CLASS, AtomEnum::STRING, b"sidera\0Sidera\0")?.check()?;
+        conn.change_property8(PropMode::REPLACE, id, self.net_wm_name, atom(b"UTF8_STRING")?,
+            "Sidera · 白板".as_bytes())?.check()?;
+        xproto::map_window(conn, id)?.check()?;
+        let activate = xproto::ClientMessageEvent::new(32, id, self.net_active_window, [1, 0, 0, 0, 0]);
+        xproto::send_event(conn, false, self.root,
+            EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, activate)?.check()?;
+        Ok(Some(BoardWindow { id: window.into_window(), protocols, delete }))
+    }
+
     fn create_window_with_input(&self, x: i32, y: i32, w: i32, h: i32, input: bool) -> XResult<(Window, Gcontext)> {
         let win = self.conn.generate_id()?;
         let event_mask = EventMask::EXPOSURE
@@ -282,6 +338,8 @@ impl X11 {
             | EventMask::BUTTON1_MOTION
             | EventMask::BUTTON3_MOTION
             | EventMask::KEY_PRESS
+            | EventMask::KEY_RELEASE
+            | EventMask::ENTER_WINDOW
             | EventMask::LEAVE_WINDOW
             | EventMask::STRUCTURE_NOTIFY;
         let aux = CreateWindowAux::new()
@@ -967,7 +1025,13 @@ pub struct X11Plat {
     refresh_input_regions: bool,
     input_region: RefCell<Option<(bool, Vec<Rectangle>)>>,
     input_refresh_pending: Cell<bool>,
+    active_cursor: Cell<(ToolCursor, f64)>,
+    cursors: RefCell<HashMap<ToolCursor, xproto::Cursor>>,
     text_keyboard_grabbed: Cell<bool>,
+    board_input: Cell<bool>,
+    board_window: Cell<Option<BoardWindow>>,
+    board_keyboard: Cell<bool>,
+    board_close_pending: Cell<bool>,
     key_injector: RefCell<Option<crate::uinput::KeyInjector>>,
     gpu_wanted: bool,
     backend_pref: crate::app::RenderBackend,
@@ -985,11 +1049,110 @@ struct TouchAxis {
 }
 
 impl X11Plat {
+    fn image_cursor(&self, tool: ToolCursor) -> XResult<xproto::Cursor> {
+        let conn = &self.x11.conn;
+        if tool == ToolCursor::Arrow {
+            let resources = x11rb::resource_manager::new_from_default(conn)?;
+            let theme = x11rb::cursor::Handle::new(conn, self.x11.screen_num, &resources)?.reply()?;
+            let arrow = theme.load_cursor(conn, "left_ptr")?;
+            if arrow == x11rb::NONE { return Err("X11 光标主题缺少 left_ptr".into()); }
+            return Ok(arrow);
+        }
+        let format = render::query_pict_formats(conn)?.reply()?.formats.into_iter().find(|f| {
+            let d = f.direct;
+            f.depth == 32 && f.type_ == render::PictType::DIRECT
+                && (d.alpha_shift, d.red_shift, d.green_shift, d.blue_shift) == (24, 16, 8, 0)
+                && (d.alpha_mask, d.red_mask, d.green_mask, d.blue_mask) == (255, 255, 255, 255)
+        }).ok_or("XRender 缺少 ARGB32 格式")?;
+        let image = tool.image(self.scale.get()).ok_or("无法绘制工具指针")?;
+        let size = image.bitmap.width() as u16;
+        let pixmap = xproto::PixmapWrapper::create_pixmap(conn, 32, self.win, size, size)?;
+        let gc = xproto::GcontextWrapper::create_gc(conn, pixmap.pixmap(), &CreateGCAux::new())?;
+        let mut pixels = vec![0; image.bitmap.data().len()];
+        swizzle_rgba_to_bgra(image.bitmap.data(), &mut pixels);
+        let stride = size as usize * 4;
+        for (row, data) in pixels.chunks(stride * 64).enumerate() {
+            xproto::put_image(conn, ImageFormat::Z_PIXMAP, pixmap.pixmap(), gc.gcontext(),
+                size, (data.len() / stride) as u16, 0, (row * 64) as i16, 0, 32, data)?;
+        }
+        let picture = render::PictureWrapper::create_picture(conn, pixmap.pixmap(), format.id, &Default::default())?;
+        let id = conn.generate_id()?;
+        render::create_cursor(conn, id, picture.picture(), image.hot.0, image.hot.1)?.check()?;
+        Ok(id)
+    }
+
+    fn font_cursor(&self, tool: ToolCursor) -> XResult<xproto::Cursor> {
+        let conn = &self.x11.conn;
+        let font = xproto::FontWrapper::open_font(conn, b"cursor")?;
+        let glyph = match tool {
+            ToolCursor::Arrow => 68, // XC_left_ptr
+            ToolCursor::Pen(_) => 86, // XC_pencil
+            ToolCursor::Eraser(_) | ToolCursor::Erasing { .. } => 24, // XC_circle
+            ToolCursor::Inherit => return Ok(x11rb::NONE),
+        };
+        let (red, green, blue, rim) = if let ToolCursor::Erasing { accent, .. } = tool {
+            let color = crate::ui_theme::c(accent);
+            let rim = crate::ui_theme::on_color(color).to_color_u8().red();
+            let rgb = color.to_color_u8();
+            (rgb.red(), rgb.green(), rgb.blue(), rim)
+        } else { (0, 0, 0, 255) };
+        let channel = |v: u8| u16::from(v) * 257;
+        let id = conn.generate_id()?;
+        xproto::create_glyph_cursor(conn, id, font.font(), font.font(), glyph, glyph + 1,
+            channel(red), channel(green), channel(blue), channel(rim), channel(rim), channel(rim))?.check()?;
+        Ok(id)
+    }
+
+    fn board_hotkey(&self, on: bool) -> bool {
+        let x = &self.x11;
+        if x.key_f4 == 0 { return false; }
+        for lock in [ModMask::default(), ModMask::LOCK, ModMask::M2, ModMask::LOCK | ModMask::M2] {
+            let mods = ModMask::M1 | lock;
+            if on {
+                if !xproto::grab_key(&x.conn, false, x.root, mods, x.key_f4, GrabMode::ASYNC, GrabMode::ASYNC)
+                    .is_ok_and(|cookie| cookie.check().is_ok()) {
+                    self.board_hotkey(false);
+                    return false;
+                }
+            } else {
+                let _ = xproto::ungrab_key(&x.conn, x.key_f4, x.root, mods);
+            }
+        }
+        let _ = x.conn.flush();
+        true
+    }
+
+    pub fn board_close_message(&self, event: &xproto::ClientMessageEvent) -> bool {
+        // A fresh XID per board prevents queued close requests from a previous
+        // board (or a settings window) from closing a newly opened one.
+        self.board_window.get().is_some_and(|w| event.window == w.id
+            && event.format == 32 && event.type_ == w.protocols && event.data.as_data32()[0] == w.delete)
+    }
+
+    pub fn board_close_key(&self, key: Keycode, mods: xproto::KeyButMask, pressed: bool) -> bool {
+        use xproto::KeyButMask as Mask;
+        if !self.board_input.get() || key == 0 || key != self.x11.key_f4 { return false; }
+        if pressed {
+            let relevant = Mask::MOD1 | Mask::CONTROL | Mask::SHIFT | Mask::MOD3 | Mask::MOD4 | Mask::MOD5;
+            self.board_close_pending.set(mods & relevant == Mask::MOD1);
+            return false;
+        }
+        // Keep the chord until physical release. X11 auto-repeat synthesizes
+        // release/press pairs which must not close WPS behind the board.
+        if !self.board_close_pending.get() { return false; }
+        let held = xproto::query_keymap(&self.x11.conn).ok().and_then(|c| c.reply().ok())
+            .is_some_and(|map| map.keys[usize::from(key / 8)] & (1 << (key % 8)) != 0);
+        !held && self.board_close_pending.replace(false)
+    }
+
     pub fn grab_text_keyboard(&self) -> bool {
+        // Mutter remaps the input window after shape changes. Keep a board
+        // grab on the persistent visual window so pointer refresh still works.
+        let window = if self.board_input.get() { self.render_win } else { self.win };
         let grabbed = xproto::grab_keyboard(
             &self.x11.conn,
             false,
-            self.win,
+            window,
             0u32,
             GrabMode::ASYNC,
             GrabMode::ASYNC,
@@ -997,7 +1160,7 @@ impl X11Plat {
         .ok()
         .and_then(|cookie| cookie.reply().ok())
         .is_some_and(|reply| reply.status == xproto::GrabStatus::SUCCESS);
-        self.text_keyboard_grabbed.set(grabbed);
+        self.text_keyboard_grabbed.set(grabbed && window == self.win);
         grabbed
     }
 
@@ -1042,7 +1205,13 @@ impl X11Plat {
             refresh_input_regions,
             input_region: RefCell::new(None),
             input_refresh_pending: Cell::new(false),
+            active_cursor: Cell::new((ToolCursor::Inherit, 1.0)),
+            cursors: RefCell::new(HashMap::new()),
             text_keyboard_grabbed: Cell::new(false),
+            board_input: Cell::new(false),
+            board_window: Cell::new(None),
+            board_keyboard: Cell::new(false),
+            board_close_pending: Cell::new(false),
             key_injector,
             gpu: RefCell::new(None),
             gpu_wanted,
@@ -1273,6 +1442,38 @@ fn fp_value(mask: &[u32], values: &[Fp3232], idx: u16) -> Option<f64> {
 }
 
 impl crate::backend::Backend for X11Plat {
+    fn set_tool_cursor(&self, tool: ToolCursor) {
+        let scale = self.scale.get();
+        let previous = self.active_cursor.get();
+        if previous == (tool, scale) { return; }
+        let conn = &self.x11.conn;
+        let mut cache = self.cursors.borrow_mut();
+        if previous.1 != scale {
+            for (_, id) in cache.drain() {
+                if id != x11rb::NONE { let _ = xproto::free_cursor(conn, id); }
+            }
+        }
+        if let ToolCursor::Erasing { accent, .. } = tool {
+            // Custom colours are unbounded. Keep only the current accent.
+            cache.retain(|key, id| {
+                if !matches!(key, ToolCursor::Erasing { accent: old, .. } if *old != accent) { return true; }
+                if *id != x11rb::NONE { let _ = xproto::free_cursor(conn, *id); }
+                false
+            });
+        }
+        let id = if tool == ToolCursor::Inherit { x11rb::NONE } else {
+            *cache.entry(tool).or_insert_with(|| self.image_cursor(tool)
+                .or_else(|_| self.font_cursor(tool)).unwrap_or(x11rb::NONE))
+        };
+        // Only the overlay's input window owns the override. Click-through
+        // windows immediately see their own cursor again.
+        let attrs = xproto::ChangeWindowAttributesAux::new().cursor(id);
+        if xproto::change_window_attributes(conn, self.win, &attrs).is_ok() {
+            self.active_cursor.set((tool, scale));
+            let _ = conn.flush();
+        }
+    }
+
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }
@@ -1353,7 +1554,36 @@ impl crate::backend::Backend for X11Plat {
             Err(error) => log::warn!("[WARN] 更新 X11 点击区域失败: {error}"),
         }
     }
+    fn set_whiteboard_input(&self, on: bool) {
+        if self.board_input.replace(on) == on { return; }
+        self.board_close_pending.set(false);
+        if on {
+            if self.x11.is_xwayland {
+                match self.x11.create_board_window() {
+                    Ok(Some(window)) => {
+                        self.board_window.set(Some(window));
+                        return;
+                    }
+                    Ok(None) => {}
+                    Err(err) => log::warn!("XWayland 白板窗口创建失败，回退到键盘抓取：{err}"),
+                }
+            }
+            // Native X11 and unmanaged X servers can deliver the chord directly.
+            if self.x11.key_f4 == 0 { return; }
+            if self.x11.is_xwayland || !self.board_hotkey(true) {
+                self.board_keyboard.set(self.grab_text_keyboard());
+                if !self.board_keyboard.get() { log::warn!("白板未能取得 Alt+F4 快捷键"); }
+            }
+        } else if let Some(window) = self.board_window.take() {
+            self.x11.destroy_window(window.id);
+        } else if self.board_keyboard.replace(false) {
+            self.ungrab_text_keyboard();
+        } else {
+            self.board_hotkey(false);
+        }
+    }
     fn set_text_input(&self, on: bool) {
+        if self.board_keyboard.get() || self.board_window.get().is_some() { return; }
         if on {
             if !self.grab_text_keyboard() {
                 log::warn!("X11 输入层未能取得键盘焦点");

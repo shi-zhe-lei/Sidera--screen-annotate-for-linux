@@ -153,6 +153,9 @@ pub fn alpha(rgb: u32, a: u8) -> Color {
 }
 pub fn c(rgb: u32) -> Color { alpha(rgb, 255) }
 
+/// Shared by the touch preview and the mouse cursor during an erase stroke.
+pub(crate) fn eraser_fill(accent: u32) -> Color { alpha(accent, 28) }
+
 fn luminance(rgb: u32) -> f32 {
     let channel = |shift: u32| {
         let s = ((rgb >> shift) & 255u32) as f32 / 255.0;

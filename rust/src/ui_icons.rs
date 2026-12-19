@@ -22,7 +22,7 @@ pub fn app_icon(size: u32) -> Option<tiny_skia::Pixmap> {
 pub enum Glyph {
     Cursor, Pen, Eraser, Up, Down, More, Screenshot, Clock, CollapseLeft, CollapseRight,
     Trash, Undo, Restore, Board, CloseBoard, BoardColor, StartShow, EndShow,
-    Settings, Flask, Check, Info, Warning, Document, Left, Right, Reset, Exit,
+    Settings, Flask, Code, Check, Info, Warning, Document, Left, Right, Reset, Exit,
 }
 
 fn paint(ink: Color) -> Paint<'static> {
@@ -50,28 +50,39 @@ fn polygon(points: &[(f32, f32)]) -> Option<Path> {
     p.finish()
 }
 
+pub(crate) fn pen_outline() -> Option<Path> {
+    let mut p = PathBuilder::new();
+    p.move_to(3.8, 20.2);
+    p.line_to(5.3, 14.6);
+    p.line_to(15.9, 4.0);
+    p.quad_to(17.6, 2.3, 19.3, 4.0);
+    p.line_to(20.0, 4.7);
+    p.quad_to(21.7, 6.4, 20.0, 8.1);
+    p.line_to(9.4, 18.7);
+    p.close();
+    p.finish()
+}
+
 pub fn draw(ctx: &mut Ctx, glyph: Glyph, x: f32, y: f32, size: f32, ink: Color, accent: Color) {
     let palette = ctx.palette;
     let tr = ctx.tr.pre_translate(x, y).pre_scale(size / 24.0, size / 24.0);
     let mut g = Ctx { palette, pm: &mut *ctx.pm, tr };
     let line = |g: &mut Ctx, a, b| g.stroke_line(a, b, ink, 1.8);
     match glyph {
+        Glyph::Code => {
+            line(&mut g, (7.0, 6.5), (1.5, 12.0));
+            line(&mut g, (1.5, 12.0), (7.0, 17.5));
+            line(&mut g, (14.0, 3.5), (10.0, 20.5));
+            line(&mut g, (17.0, 6.5), (22.5, 12.0));
+            line(&mut g, (22.5, 12.0), (17.0, 17.5));
+        }
         Glyph::Cursor => {
             path(&mut g, polygon(&[(5.0, 3.0), (19.0, 12.0), (12.5, 13.2),
                 (16.0, 19.3), (12.7, 21.0), (9.4, 14.8), (5.0, 19.0)]),
                 Some(c(palette.paper)), Some(ink));
         }
         Glyph::Pen => {
-            let mut p = PathBuilder::new();
-            p.move_to(3.8, 20.2);
-            p.line_to(5.3, 14.6);
-            p.line_to(15.9, 4.0);
-            p.quad_to(17.6, 2.3, 19.3, 4.0);
-            p.line_to(20.0, 4.7);
-            p.quad_to(21.7, 6.4, 20.0, 8.1);
-            p.line_to(9.4, 18.7);
-            p.close();
-            let outline = p.finish();
+            let outline = pen_outline();
             path(&mut g, outline.clone(), Some(c(palette.paper)), None);
             path(&mut g, polygon(&[(14.0, 6.0), (16.7, 3.5), (18.3, 3.5),
                 (20.5, 5.7), (20.5, 7.3), (18.0, 10.0)]), Some(c(palette.accent_light)), None);

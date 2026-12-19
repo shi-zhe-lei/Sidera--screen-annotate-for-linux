@@ -30,7 +30,7 @@ bytemuck = { version = "1", features = ["derive"] }
 futures-lite = "2"
 
 [target.'cfg(unix)'.dependencies]
-x11rb = { version = "0.13", features = ["shape", "shm", "xtest", "randr", "xinput", "allow-unsafe-code", "dl-libxcb"] }
+x11rb = { version = "0.13", features = ["shape", "shm", "xtest", "randr", "xinput", "cursor", "allow-unsafe-code", "dl-libxcb"] }
 libc = "0.2"
 wayland-client = { version = "0.31", features = ["system", "dlopen"] }
 wayland-protocols = { version = "0.32", features = ["client", "unstable", "staging"] }
