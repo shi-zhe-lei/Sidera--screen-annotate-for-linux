@@ -10,13 +10,21 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as Config from 'resource:///org/gnome/shell/misc/config.js';
 import {Peer, listen} from './bridge.js';
 import {chromeParameters} from './chrome.js';
-import {keyText} from './keyboard.js';
+import {closesWhiteboard, keyText} from './keyboard.js';
 import {isWpsPresentation} from './presentation.js';
 
 const TILE = 256;
 const MAX_PIXELS = 67108864;
 const backend = () => global.stage.context?.get_backend() ?? Clutter.get_default_backend();
 const shellMajor = Number.parseInt(Config.PACKAGE_VERSION, 10);
+
+function imageContent(bytes, width, height) {
+    const content = St.ImageContent.new_with_preferred_size(width, height);
+    const args = [bytes, Cogl.PixelFormat.RGBA_8888_PRE, width, height, width * 4];
+    if (shellMajor < 48) content.set_bytes(...args);
+    else content.set_bytes(backend().get_cogl_context(), ...args);
+    return content;
+}
 
 function removeChromeActor(actor) {
     try { Main.layoutManager.removeChrome(actor); }
@@ -50,6 +58,7 @@ class Output {
         this.inputDirty = true;
         this.ready = false;
         this.textInputOn = false;
+        this.whiteboard = false;
         this.destroyed = false;
         this.root = new St.Widget({reactive: false, x: monitor.x, y: monitor.y,
             width: monitor.width, height: monitor.height, visible: false});
@@ -88,23 +97,68 @@ class Output {
                 this.tiles.set(key, actor);
                 this.root.add_child(actor);
             }
-            const content = St.ImageContent.new_with_preferred_size(tile.w, tile.h);
-            // GNOME 48 added the Cogl-context argument (see upstream screenshot.js).
-            const args = [tile.bytes, Cogl.PixelFormat.RGBA_8888_PRE, tile.w, tile.h, tile.w * 4];
-            if (shellMajor < 48)
-                content.set_bytes(...args);
-            else
-                content.set_bytes(backend().get_cogl_context(), ...args);
+            const content = imageContent(tile.bytes, tile.w, tile.h);
             const scale = this.monitor.scale;
             actor.set_position(tile.x / scale, tile.y / scale);
             actor.set_size(tile.w / scale, tile.h / scale);
             actor.set_content(content);
         }
         this.ready = true;
+        if (this.cursorActor) this.root.set_child_above_sibling(this.cursorActor, null);
         this.visibility();
     }
 
-    input(rects, full) {
+    cursor(packet) {
+        const view = new DataView(packet.buffer, packet.byteOffset, packet.byteLength);
+        const [size, hx, hy] = [8, 12, 16].map(n => view.getUint32(n, false));
+        if (size > 344 || packet.length !== 20 + size * size * 4 ||
+            (size && (hx >= size || hy >= size))) throw new Error('Invalid Sidera cursor');
+        if (!size) {
+            this.hideCursor(!!this.mouse && this.owner.active() && !this.owner.shooting);
+            this.cursorActor?.destroy();
+            this.cursorActor = null;
+            return;
+        }
+        if (!this.cursorActor) {
+            this.cursorActor = new Clutter.Actor({reactive: false, visible: false});
+            this.root.add_child(this.cursorActor);
+        }
+        this.cursorActor.set_content(imageContent(new GLib.Bytes(packet.subarray(20)), size, size));
+        const scale = this.monitor.scale;
+        this.cursorActor.set_size(size / scale, size / scale);
+        this.hotspot = [hx / scale, hy / scale];
+        this.moveCursor();
+    }
+
+    moveCursor() {
+        if (!this.cursorActor || !this.mouse || this.owner.shooting || !this.owner.active()) return;
+        const {actor, x, y} = this.mouse;
+        this.cursorActor.set_position(x - this.hotspot[0], y - this.hotspot[1]);
+        if (this.cursorActor.visible) return;
+        this.cursorActor.show();
+        if (actor.set_cursor_type && Clutter.CursorType?.NONE !== undefined)
+            actor.set_cursor_type(Clutter.CursorType.NONE);
+        else if (global.display.set_cursor && Meta.Cursor?.CROSSHAIR !== undefined) {
+            global.display.set_cursor(Meta.Cursor.BLANK ?? Meta.Cursor.CROSSHAIR);
+            this.owner.cursorOutput = this;
+        }
+    }
+
+    hideCursor(showArrow = false) {
+        this.cursorActor?.hide();
+        const actor = this.mouse?.actor;
+        const local = actor?.set_cursor_type && Clutter.CursorType?.INHERIT !== undefined;
+        const arrow = local && Clutter.CursorType.DEFAULT !== undefined;
+        if (local)
+            actor.set_cursor_type(showArrow && arrow ? Clutter.CursorType.DEFAULT : Clutter.CursorType.INHERIT);
+        if (this.owner.cursorOutput === this ||
+            (showArrow && !arrow && global.display.set_cursor && Meta.Cursor?.DEFAULT !== undefined)) {
+            global.display.set_cursor(Meta.Cursor.DEFAULT);
+            if (this.owner.cursorOutput === this) this.owner.cursorOutput = null;
+        }
+    }
+
+    input(rects, full, whiteboard = false) {
         if (!Array.isArray(rects) || rects.length > 32) throw new Error('Invalid input region');
         const {width, height} = this.monitor;
         const bounded = [];
@@ -118,6 +172,10 @@ class Output {
             if (w && h) bounded.push([x, y, w, h]);
         }
         const next = full === true ? [[0, 0, width, height]] : bounded;
+        if (this.whiteboard !== whiteboard) {
+            this.whiteboard = whiteboard;
+            this.updateKeyFocus();
+        }
         if (JSON.stringify(next) === JSON.stringify(this.rects)) return;
         this.rects = next;
         this.inputDirty = true;
@@ -125,6 +183,8 @@ class Output {
     }
 
     clearInput() {
+        this.hideCursor();
+        this.mouse = null;
         this.releasePointer();
         const inputs = this.inputs;
         if (inputs.includes(global.stage.get_key_focus())) global.stage.set_key_focus(null);
@@ -144,20 +204,25 @@ class Output {
         this.clearInput();
         if (!this.ready || !this.owner.active()) return;
         for (const [x, y, width, height] of this.rects) {
-            const actor = new St.Widget({reactive: true, can_focus: this.textInputOn,
+            const actor = new St.Widget({reactive: true, can_focus: this.textInputOn || this.whiteboard,
                 x: this.monitor.x + x, y: this.monitor.y + y, width, height});
             actor.connect('event', (_actor, event) => this.event(actor, event));
             addChromeActor(actor, true);
             this.inputs.push(actor);
         }
         this.inputDirty = false;
-        if (this.textInputOn) this.inputs[0]?.grab_key_focus();
+        this.updateKeyFocus();
     }
 
     textInput(enabled) {
         this.textInputOn = enabled === true;
-        for (const actor of this.inputs) actor.can_focus = this.textInputOn;
-        if (this.textInputOn) this.inputs[0]?.grab_key_focus();
+        this.updateKeyFocus();
+    }
+
+    updateKeyFocus() {
+        const active = this.textInputOn || this.whiteboard;
+        for (const actor of this.inputs) actor.can_focus = active;
+        if (active) this.inputs[0]?.grab_key_focus();
         else if (this.inputs.includes(global.stage.get_key_focus())) global.stage.set_key_focus(null);
     }
 
@@ -206,6 +271,13 @@ class Output {
             return Clutter.EVENT_PROPAGATE;
         }
         const kind = event.type();
+        if (kind === Clutter.EventType.KEY_PRESS && this.whiteboard) {
+            if (closesWhiteboard(event.get_key_symbol(), event.get_state())) {
+                this.owner.peer?.send({type: 'close_whiteboard', generation: this.owner.generation, id: this.monitor.id});
+                return Clutter.EVENT_STOP;
+            }
+            if (!this.textInputOn) return Clutter.EVENT_PROPAGATE;
+        }
         if (kind === Clutter.EventType.KEY_PRESS && this.textInputOn) {
             const sym = event.get_key_symbol();
             const ctrl = (event.get_state() & Clutter.ModifierType.CONTROL_MASK) !== 0;
@@ -230,8 +302,12 @@ class Output {
         switch (kind) {
         case Clutter.EventType.ENTER:
         case Clutter.EventType.MOTION:
+            this.mouse = {actor, x, y};
+            this.moveCursor();
             value.type = 'motion'; break;
         case Clutter.EventType.LEAVE:
+            this.hideCursor();
+            this.mouse = null;
             value.type = 'leave'; break;
         case Clutter.EventType.SCROLL: {
             const direction = event.get_scroll_direction();
@@ -488,19 +564,22 @@ export default class SideraNative extends Extension {
             if (!peer) return;
             for (const monitor of this.monitors) this.outputs.set(monitor.index, new Output(this, monitor));
             peer.send({type: 'hello', protocol: 1, generation: this.generation, monitors: this.monitors,
-                capabilities: {keyboard: true, rightClick: true, screenshot: true, hotkey: this.hotkey, touchShape: false}});
+                capabilities: {keyboard: true, rightClick: true, screenshot: true, hotkey: this.hotkey, touchShape: false, toolCursor: true}});
             this.trackFocus();
         } catch (error) { this.connectionFailed(error, peer); }
     }
 
     packet(message, tile) {
         if (tile) {
-            if (tile.length < 32) throw new Error('Short Sidera tile');
+            const cursor = message?.type === 'cursor';
+            if (tile.length < (cursor ? 20 : 32)) throw new Error('Short Sidera packet');
             const view = new DataView(tile.buffer, tile.byteOffset, tile.byteLength);
             if (view.getUint32(0, false) !== this.generation) return;
             const output = this.outputs.get(view.getUint32(4, false));
             if (!output) throw new Error('Unknown Sidera output');
-            output.tile(tile); return;
+            if (cursor) output.cursor(tile);
+            else output.tile(tile);
+            return;
         }
         if (message.type === 'ping') {
             this.visibility();
@@ -512,7 +591,7 @@ export default class SideraNative extends Extension {
         switch (message.type) {
         case 'begin': output?.begin(message.width, message.height); break;
         case 'end': output?.end(); break;
-        case 'input': output?.input(message.rects, message.full); break;
+        case 'input': output?.input(message.rects, message.full, message.whiteboard === true); break;
         case 'text_input': output?.textInput(message.enabled); break;
         case 'screenshot': if (this.active()) this.screenshot(); break;
         case 'key': {
@@ -557,6 +636,7 @@ export default class SideraNative extends Extension {
     screenshot() {
         if (this.shooting) return;
         this.shooting = true;
+        for (const output of this.outputs.values()) output.hideCursor();
         const peer = this.peer;
         const stream = Gio.MemoryOutputStream.new_resizable();
         const shooter = new Shell.Screenshot();
@@ -580,7 +660,10 @@ export default class SideraNative extends Extension {
             } catch (e) {
                 console.warn(`Sidera screenshot: ${e.message}`);
                 if (this.peer === peer) peer.send({type: 'error', message: `截图失败：${e.message}`});
-            } finally { this.shooting = false; }
+            } finally {
+                this.shooting = false;
+                for (const output of this.outputs.values()) output.moveCursor();
+            }
         });
     }
 

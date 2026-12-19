@@ -51,6 +51,8 @@ export class Peer {
                     this.onPacket(JSON.parse(decoder.decode(packet.subarray(1))), null);
                 } else if (packet[0] === 2) {
                     this.onPacket(null, packet.subarray(1));
+                } else if (packet[0] === 3) {
+                    this.onPacket({type: 'cursor'}, packet.subarray(1));
                 } else {
                     throw new Error('Unknown Sidera packet type');
                 }

@@ -1,3 +1,11 @@
+// Clutter uses the XKB keysym for F4 and the low modifier bits for
+// Shift, Control, Alt and Super. Caps Lock and Num Lock do not change it.
+export function closesWhiteboard(keysym, state) {
+    const alt = 1 << 3;
+    const mask = (1 << 0) | (1 << 2) | alt | (1 << 6) | (1 << 7) | (1 << 26);
+    return keysym === 0xffc1 && (state & mask) === alt;
+}
+
 // GJS exposes a gunichar return value as a one-character string, not its
 // numeric code point. Preserve it before considering numeric return values.
 export function keyText(unicode, keysym = 0) {
